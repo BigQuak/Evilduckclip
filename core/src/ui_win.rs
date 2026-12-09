@@ -7,9 +7,12 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{ResizeDirection, WindowBuilder};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
-use windows_sys::Win32::Foundation::{POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateRoundRectRgn, SetWindowRgn};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsZoomed};
+use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, IsZoomed, SetWindowPos, NCCALCSIZE_PARAMS, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE,
+};
 use wry::WebViewBuilder;
 
 #[derive(Debug)]
@@ -52,32 +55,31 @@ fn say(line: &str) {
     let _ = o.flush();
 }
 
-/// Clips the window to a rounded rectangle (Windows 10 has no automatic rounding), or lifts the clip when maximised.
-/// The clip covers only the client area: a window can have an invisible frame around it, and showing that frame
-/// is what produced pale bars on the left and bottom.
-fn round_corners(hwnd: isize) {
+/// Makes the whole window the client area (no invisible resize frame around it). That frame is what showed up as a pale
+/// bar, then as a thin see-through line next to the app. Rounded corners come from Windows 11 itself.
+unsafe extern "system" fn frameless_proc(h: *mut std::ffi::c_void, msg: u32, w: usize, l: isize, _id: usize, _data: usize) -> isize {
+    if msg == WM_NCCALCSIZE && w != 0 {
+        if IsZoomed(h) != 0 {
+            // a maximised window overhangs the screen by the frame width: pull it back in
+            let p = l as *mut NCCALCSIZE_PARAMS;
+            let f = GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+            let r = &mut (*p).rgrc[0];
+            r.left += f;
+            r.top += f;
+            r.right -= f;
+            r.bottom -= f;
+        }
+        return 0;
+    }
+    DefSubclassProc(h, msg, w, l)
+}
+
+fn make_frameless(hwnd: isize) {
     let h = hwnd as *mut std::ffi::c_void;
     unsafe {
-        if IsZoomed(h) != 0 {
-            SetWindowRgn(h, std::ptr::null_mut(), 1);
-            return;
-        }
-        let mut wr: RECT = std::mem::zeroed();
-        let mut cr: RECT = std::mem::zeroed();
-        if GetWindowRect(h, &mut wr) == 0 || GetClientRect(h, &mut cr) == 0 {
-            return;
-        }
-        let mut origin = POINT { x: 0, y: 0 };
-        if ClientToScreen(h, &mut origin) == 0 {
-            return;
-        }
-        let (cw, ch) = (cr.right - cr.left, cr.bottom - cr.top);
-        if cw <= 0 || ch <= 0 {
-            return;
-        }
-        // region coordinates are relative to the window's top-left corner
-        let (x0, y0) = (origin.x - wr.left, origin.y - wr.top);
-        SetWindowRgn(h, CreateRoundRectRgn(x0, y0, x0 + cw + 1, y0 + ch + 1, 20, 20), 1); // the system owns the region from here
+        SetWindowSubclass(h, Some(frameless_proc), 1, 0);
+        SetWindowRgn(h, std::ptr::null_mut(), 1);
+        SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -120,16 +122,12 @@ pub fn run(url: &str, w: i32, h: i32) -> ! {
     let hwnd = window.hwnd();
     unsafe {
         let h = hwnd as *mut std::ffi::c_void;
-        // We round the corners ourselves (SetWindowRgn), so DWM must not draw its own frame:
-        // that frame was the thin dark/transparent line visible just outside the app.
-        let pref: u32 = 1; // DWMWCP_DONOTROUND
+        let pref: u32 = 2; // DWMWCP_ROUND: rounded corners on Windows 11 (ignored on 10)
         DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const u32 as *const std::ffi::c_void, 4);
-        let none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
-        DwmSetWindowAttribute(h, 34, &none as *const u32 as *const std::ffi::c_void, 4); // DWMWA_BORDER_COLOR
-        let off: u32 = 1; // DWMNCRP_DISABLED: no non-client frame or shadow
-        DwmSetWindowAttribute(h, 2, &off as *const u32 as *const std::ffi::c_void, 4); // DWMWA_NCRENDERING_POLICY
+        let none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE: no 1px outline
+        DwmSetWindowAttribute(h, 34, &none as *const u32 as *const std::ffi::c_void, 4);
     }
-    round_corners(hwnd);
+    make_frameless(hwnd);
 
     let webview = WebViewBuilder::new()
         .with_url(url)
@@ -190,7 +188,6 @@ pub fn run(url: &str, w: i32, h: i32) -> ! {
                 std::process::exit(0)
             }
             Event::WindowEvent { event: WindowEvent::Resized(_), .. } | Event::WindowEvent { event: WindowEvent::Moved(_), .. } => {
-                round_corners(hwnd);
                 let m = window.is_maximized();
                 if m != maxed {
                     maxed = m;
