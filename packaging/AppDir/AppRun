@@ -1,0 +1,13 @@
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "$0")")"
+need() { ldconfig -p 2>/dev/null | grep -q "$1"; }
+if ! need libwebkit2gtk-4.1.so.0 || ! need libgtk-3.so.0; then
+  MSG="EvilDuckClip needs the WebKitGTK 4.1 and GTK 3 libraries.\nInstall them, then start it again:\n\n  Debian / Ubuntu:  sudo apt install libwebkit2gtk-4.1-0\n  Fedora:           sudo dnf install webkit2gtk4.1\n  Arch:             sudo pacman -S webkit2gtk-4.1"
+  printf "%b\n" "$MSG" >&2
+  if command -v zenity >/dev/null 2>&1; then zenity --error --title=EvilDuckClip --text="$(printf "%b" "$MSG")" 2>/dev/null
+  elif command -v kdialog >/dev/null 2>&1; then kdialog --error "$(printf "%b" "$MSG")" 2>/dev/null
+  elif command -v xmessage >/dev/null 2>&1; then xmessage "$(printf "%b" "$MSG")" 2>/dev/null; fi
+  exit 1
+fi
+export PATH="$HERE/usr/bin:$PATH"
+exec "$HERE/usr/bin/evilduckclip" "$@"

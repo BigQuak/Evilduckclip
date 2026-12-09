@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=EvilDuckClip
+Comment=Instant replay and screen recorder
+Exec=evilduckclip
+Icon=evilduckclip
+Categories=AudioVideo;Video;Recorder;
+Terminal=false
+StartupWMClass=EvilDuckClip

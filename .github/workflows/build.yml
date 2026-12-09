@@ -57,12 +57,20 @@ jobs:
           cargo build --release --manifest-path ui/Cargo.toml
       - name: Test
         run: cargo test --release --manifest-path core/Cargo.toml
+      - name: Build the AppImage
+        run: |
+          rm -rf AppDir && cp -r packaging/AppDir AppDir
+          mkdir -p AppDir/usr/bin
+          cp core/target/release/evilduckclip ui/target/release/evilduckclip-ui AppDir/usr/bin/
+          cp AppDir/evilduckclip.png AppDir/.DirIcon
+          curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          ARCH=x86_64 ./appimagetool --appimage-extract-and-run --comp zstd AppDir EvilDuckClip-x86_64.AppImage
+          ls -l EvilDuckClip-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: EvilDuckClip-linux
-          path: |
-            core/target/release/evilduckclip
-            ui/target/release/evilduckclip-ui
+          path: EvilDuckClip-x86_64.AppImage
 
   release:
     needs: [windows, linux]
@@ -76,14 +84,13 @@ jobs:
         run: |
           mkdir pub
           cp out/EvilDuckClip-windows/evilduckclip.exe pub/EvilDuckClip-windows.exe
-          cp out/EvilDuckClip-linux/core/target/release/evilduckclip pub/evilduckclip-linux || cp out/EvilDuckClip-linux/evilduckclip pub/evilduckclip-linux
-          cp out/EvilDuckClip-linux/ui/target/release/evilduckclip-ui pub/evilduckclip-ui-linux || cp out/EvilDuckClip-linux/evilduckclip-ui pub/evilduckclip-ui-linux
+          cp out/EvilDuckClip-linux/EvilDuckClip-x86_64.AppImage pub/EvilDuckClip-x86_64.AppImage
           ls -l pub
       - name: Publish a release for this build
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
           name: Build ${{ github.run_number }}
-          body: Automatic build of the latest code. EvilDuckClip-windows.exe is the Windows app.
+          body: Automatic build of the latest code. EvilDuckClip-windows.exe is the Windows app and EvilDuckClip-x86_64.AppImage is the Linux app (make it executable, then run it).
           files: pub/*
           make_latest: true
