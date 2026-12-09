@@ -160,7 +160,7 @@ pub fn enc_args(kind: &str, name: &str, s: &Settings, mp4: bool) -> Vec<String> 
     let mut a = match kind {
         "nvenc" => {
             // p5/p6 + adaptive quantisation: noticeably cleaner detail at the same size, still real-time on any RTX/GTX card
-            let preset = if s.quality == "ultra" { "p6" } else { "p5" };
+            let preset = if s.quality == "ultra" { "p5" } else { "p4" }; // slower presets risk dropped frames at high resolution / refresh rates
             v(&["-c:v", name, "-preset", preset, "-tune", "hq", "-rc", "vbr", "-cq", q, "-b:v", "0", "-spatial-aq", "1", "-aq-strength", "8", "-forced-idr", "1"])
         }
         "amf" => v(&["-c:v", name, "-quality", if s.quality == "ultra" || s.quality == "high" { "quality" } else { "balanced" }, "-rc", "cqp", "-qp_i", q, "-qp_p", q]),
@@ -339,6 +339,9 @@ pub struct Inner {
     pub conv_cpu: bool,
     /// Windows middle step: still Desktop Duplication, but frames are copied to system memory before encoding.
     pub dd_sys: bool,
+    /// When the fallback flags were set; they expire so one hiccup does not leave the app on slow capture for good.
+    pub conv_at: Option<Instant>,
+    pub cap_mode: String,
     pub restarts: Vec<Instant>,
     pub ffmpeg: String,
     pub has_dd: bool,
@@ -392,7 +395,7 @@ pub fn init_app() -> &'static App {
         t
     };
     let inner = Inner {
-        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, restarts: vec![],
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, conv_at: None, cap_mode: String::new(), restarts: vec![],
         ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
@@ -817,8 +820,10 @@ impl App {
                     // encoder cannot read GPU frames directly); only then drop to slow GDI capture.
                     if cfg!(windows) && !g.dd_sys && !lower.contains("device creation") {
                         g.dd_sys = true;
+                        g.conv_at = Some(Instant::now());
                         self.log_line(&format!("{} capture failed, retrying with frames copied to system memory: {}", tag, msg));
                     } else {
+                        g.conv_at = Some(Instant::now());
                         g.conv_cpu = true; // switch to the safer (slower) capture path after a quick failure
                         self.log_line(&format!("{} capture failed, switching to the compatibility path: {}", tag, msg));
                     }

@@ -73,6 +73,9 @@ pub fn clean_env(_cmd: &mut Command) {}
 /// Child programs run without a console window.
 pub fn hide_window(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
+    // Make child programs DPI-aware. Without this gdigrab on a scaled display (125%, 150%...) captures a
+    // shrunken, stretched desktop: blurry, low-resolution clips.
+    cmd.env("__COMPAT_LAYER", "HighDpiAware");
 }
 
 pub fn kill_pid(pid: i32) {
@@ -660,6 +663,7 @@ pub fn reap_strays(_seg_dir: &str) {}
 pub fn nice_child(cmd: &mut Command) {
     // normal priority: below-normal let a busy game starve the capture, which showed up as stuttering clips
     cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.env("__COMPAT_LAYER", "HighDpiAware");
 }
 
 struct JobHandle(usize);

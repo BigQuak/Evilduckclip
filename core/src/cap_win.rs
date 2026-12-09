@@ -74,6 +74,15 @@ impl App {
     }
 
     pub(super) fn capture_args(&self, s: &Settings, kind: &str, _ws: Option<&WaySrc>) -> Result<(Vec<String>, Vec<String>, String), String> {
+        {
+            let mut g = self.m.lock().unwrap();
+            if g.conv_at.map_or(false, |t| t.elapsed() > Duration::from_secs(180)) {
+                g.conv_cpu = false; // try the fast capture again: the earlier failure may have been a one-off
+                g.dd_sys = false;
+                g.conv_at = None;
+            }
+            g.cap_mode = (if g.conv_cpu { "slow (GDI)" } else if g.dd_sys { "GPU (copy)" } else { "GPU" }).to_string();
+        }
         if self.m.lock().unwrap().conv_cpu {
             return Ok(self.gdi_args(s, kind));
         }

@@ -162,7 +162,7 @@ pub fn state() -> Value {
             "installing": g.installing, "detecting": g.detecting, "encoder": "", "available": avail,
             "replay": {"running": rr, "seconds": rs}, "record": {"running": cr, "elapsed": ce},
             "settings": g.settings, "blackout": g.blackout, "shortcuts": crate::keys::status(),
-            "lastKey": lk, "lastKeyAgo": lk_ago, "toast": g.toast, "error": g.last_err, "hotkeyBad": g.hotkey_bad,
+            "captureMode": g.cap_mode, "lastKey": lk, "lastKeyAgo": lk_ago, "toast": g.toast, "error": g.last_err, "hotkeyBad": g.hotkey_bad,
             "hotkeyLabels": {"overlay": g.hotkey_labs[0], "record": g.hotkey_labs[1], "save": g.hotkey_labs[2], "shot": g.hotkey_labs[3], "replay": g.hotkey_labs[4]},
             "version": VERSION, "replayWarm": rw,
         });
