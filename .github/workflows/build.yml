@@ -89,6 +89,7 @@ jobs:
           EDC_BUILD: "1"
         run: cargo build --release
       - name: Run the app and test it
+        timeout-minutes: 15
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force testrun | Out-Null

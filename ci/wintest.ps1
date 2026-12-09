@@ -138,6 +138,14 @@ $ok2 = [W]::RegisterHotKey([IntPtr]::Zero, 2, 1, 0x76)
 $got = $false; for ($i = 0; $i -lt 30; $i++) { $m = New-Object W+MSG; if ([W]::PeekMessage([ref]$m, [IntPtr]::Zero, 0x312, 0x312, 1)) { $got = $true; break }; Start-Sleep -Milliseconds 100 }
 L "synthetic-key sanity check (own Alt+F7 hotkey, registered=$ok2): WM_HOTKEY received=$got"
 if ($ok2) { [void][W]::UnregisterHotKey([IntPtr]::Zero, 2) }
+$st = Get-St; L "state before hotkeys: replay=$($st.replay | ConvertTo-Json -Compress) record=$($st.record | ConvertTo-Json -Compress)"
+if (-not $st.replay.running) { [void](Post "/api/replay/start"); Start-Sleep 12; L "replay restarted for the hotkey test: $((Get-St).replay | ConvertTo-Json -Compress)" }
+function Press($vk, [switch]$shift) { [W]::keybd_event(0x12,0,0,0); if ($shift) { [W]::keybd_event(0x10,0,0,0) }; [W]::keybd_event($vk,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event($vk,0,2,0); if ($shift) { [W]::keybd_event(0x10,0,2,0) }; [W]::keybd_event(0x12,0,2,0) }
+$n0 = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+Press 0x70; Start-Sleep 5; $n1 = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+CK "hotkey Alt+F1 takes a screenshot" ($n1 -gt $n0) "clips $n0 -> $n1"
+Press 0x78; Start-Sleep 6; $stH = Get-St; CK "hotkey Alt+F9 starts recording" $stH.record.running "record=$($stH.record | ConvertTo-Json -Compress)"
+Press 0x78; Start-Sleep 5; CK "hotkey Alt+F9 stops recording" (-not (Get-St).record.running)
 # hotkey: Alt+F10 = save replay
 $before = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
 [W]::keybd_event(0x12,0,0,0); [W]::keybd_event(0x79,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event(0x79,0,2,0); [W]::keybd_event(0x12,0,2,0)
