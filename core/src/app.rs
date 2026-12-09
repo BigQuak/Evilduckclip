@@ -101,7 +101,7 @@ pub fn sanitize(mut s: Settings, monitors: usize) -> Settings {
     if s.replay_seconds < 10 || s.replay_seconds > 3600 { s.replay_seconds = d.replay_seconds; }
     if s.monitor < 0 || s.monitor as usize >= monitors { s.monitor = 0; }
     if !one_of(&s.capture, &["screen", "game"]) { s.capture = d.capture.clone(); }
-    if !one_of(&s.hotkeys, &["auto", "shadowplay", "ctrlshift", "quak", "custom"]) { s.hotkeys = d.hotkeys.clone(); }
+    if !one_of(&s.hotkeys, &["auto", "shadowplay", "ctrlshift", "quak", "murphycuteboy", "custom"]) { s.hotkeys = d.hotkeys.clone(); }
     for h in s.hotkey_custom.iter_mut() {
         *h = normalize_combo(h);
     }

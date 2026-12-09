@@ -112,7 +112,7 @@ pub fn sanitize(mut s: Settings, monitors: usize) -> Settings {
     if !["screen", "game"].contains(&s.capture.as_str()) {
         s.capture = d.capture.clone();
     }
-    if !["auto", "shadowplay", "ctrlshift", "quak", "custom"].contains(&s.hotkeys.as_str()) {
+    if !["auto", "shadowplay", "ctrlshift", "quak", "murphycuteboy", "custom"].contains(&s.hotkeys.as_str()) {
         s.hotkeys = d.hotkeys.clone();
     }
     for c in s.hotkey_custom.iter_mut() {

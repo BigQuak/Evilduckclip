@@ -307,8 +307,8 @@ pub fn wayland_hotkeys(mode: &str, custom: &[String; HK_COUNT]) -> HkResult {
                 }
             }
         }
-        "quak" => {
-            binds = preset("quak").unwrap();
+        "quak" | "murphycuteboy" => {
+            binds = preset(mode).unwrap();
             on = [true; HK_COUNT];
         }
         m => {

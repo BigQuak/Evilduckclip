@@ -116,13 +116,18 @@ pub fn preset(name: &str) -> Option<[Bind; 5]> {
             b(MOD_CTRL, 0x5A, "Ctrl+Z"), b(MOD_ALT, 0x78, "Alt+F9"), b(MOD_ALT | MOD_SHIFT, 0x53, "Alt+Shift+S"),
             b(MOD_ALT, 0x70, "Alt+F1"), b(MOD_ALT | MOD_SHIFT, 0x79, "Alt+Shift+F10"),
         ]),
+        // "Murphycuteboy": = saves the replay, Ctrl+Z shows/hides the overlay
+        "murphycuteboy" => Some([
+            b(MOD_CTRL, 0x5A, "Ctrl+Z"), b(MOD_ALT, 0x78, "Alt+F9"), b(0, 0xBB, "Equals"),
+            b(MOD_ALT, 0x70, "Alt+F1"), b(MOD_ALT | MOD_SHIFT, 0x79, "Alt+Shift+F10"),
+        ]),
         "shadowplay" => Some(mk_preset("Alt+", MOD_ALT, [0x5A, 0x78, 0x79, 0x70, 0x79], ["Z", "F9", "F10", "F1", "F10"], [0, 0, 0, 0, MOD_SHIFT])),
         "ctrlshift" => Some(mk_preset("Ctrl+Shift+", MOD_CTRL | MOD_SHIFT, [0x77, 0x78, 0x79, 0x7A, 0x7B], ["F8", "F9", "F10", "F11", "F12"], [0; 5])),
         _ => None,
     }
 }
 
-pub const PRESET_NAMES: [&str; 3] = ["quak", "shadowplay", "ctrlshift"];
+pub const PRESET_NAMES: [&str; 4] = ["quak", "murphycuteboy", "shadowplay", "ctrlshift"];
 
 /// Windows virtual-key code -> X11 keysym.
 pub fn vk_to_keysym(vk: u32) -> u32 {

@@ -74,8 +74,8 @@ pub fn apply<G: Grab>(k: &G, mode: &str, custom: &[String; HK_COUNT]) -> HkResul
             }
             return HkResult { labels: labels_of(&binds, &on), bad: register(k, &binds, &on) };
         }
-        "quak" => {
-            let binds = preset("quak").unwrap();
+        "quak" | "murphycuteboy" => {
+            let binds = preset(mode).unwrap();
             return HkResult { labels: labels_of(&binds, &all), bad: register(k, &binds, &all) };
         }
         _ => {}
