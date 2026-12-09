@@ -1,0 +1,140 @@
+# Runs the built exe on a real Windows machine and drives it through its HTTP API.
+param([string]$Exe, [string]$Out)
+$ErrorActionPreference = "Continue"
+New-Item -ItemType Directory -Force $Out | Out-Null
+$log = Join-Path $Out "results.txt"
+function L($m) { $s = "[{0:HH:mm:ss}] {1}" -f (Get-Date), $m; Write-Host $s; Add-Content $log $s }
+$script:fail = 0
+function CK($name, $ok, $info = "") { if ($ok) { L "PASS $name $info" } else { L "FAIL $name $info"; $script:fail++ } }
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type @"
+using System; using System.Runtime.InteropServices; using System.Text;
+public class W { 
+ [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+ [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, int fl, int ex);
+ [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+ [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; } }
+"@
+[void][W]::SetProcessDPIAware()
+function Shot($name) {
+  try {
+    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+    $bmp.Save((Join-Path $Out "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose(); L "screenshot $name ($($b.Width)x$($b.Height))"
+  } catch { L "screenshot $name failed: $_" }
+}
+$H = @{ "X-GSR" = "1" }
+function Get-St { Invoke-RestMethod "http://127.0.0.1:47831/api/state" -TimeoutSec 20 }
+function Post($p, $o = @{}) { Invoke-RestMethod "http://127.0.0.1:47831$p" -Method Post -Headers $H -Body ($o | ConvertTo-Json -Depth 6) -ContentType "application/json" -TimeoutSec 120 }
+function Procs { Get-CimInstance Win32_Process -Filter "Name='evilduckclip.exe' or Name='EvilDuckClip-windows.exe'" | % { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "{0} pid={1} ws={2:N1}MB priv={3:N1}MB hwnd={4} :: {5}" -f $_.Name, $_.ProcessId, ($p.WorkingSet64/1MB), ($p.PrivateMemorySize64/1MB), $p.MainWindowHandle, $_.CommandLine } }
+function Wins {
+  Get-Process | ? { $_.Name -match "evilduckclip|msedgewebview2" -and $_.MainWindowHandle -ne 0 } | % {
+    $r = New-Object W+RECT; [void][W]::GetWindowRect($_.MainWindowHandle, [ref]$r)
+    "{0} title='{1}' visible={2} rect={3},{4} {5}x{6}" -f $_.Name, $_.MainWindowTitle, [W]::IsWindowVisible($_.MainWindowHandle), $r.L, $r.T, ($r.R-$r.L), ($r.B-$r.T) } }
+function Wait-Api($sec = 30) { for ($i = 0; $i -lt $sec; $i++) { try { return (Get-St) } catch { Start-Sleep 1 } } return $null }
+
+L "OS: $([System.Environment]::OSVersion.VersionString)  screen: $([System.Windows.Forms.SystemInformation]::VirtualScreen)  monitors: $([System.Windows.Forms.Screen]::AllScreens.Count)"
+L "exe: $Exe size=$((Get-Item $Exe).Length)"
+L "version flag: $(& $Exe --version 2>&1)"
+
+# ---- start
+$data = Join-Path $env:LOCALAPPDATA "EvilDuckClip"
+Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
+$proc = Start-Process $Exe -PassThru
+$st = Wait-Api 40
+CK "app starts and API answers" ($st -ne $null) "version=$($st.version)"
+if ($st -eq $null) { exit 1 }
+L "ffmpeg found=$($st.ffmpeg) path=$($st.ffmpegPath) err='$($st.error)'"
+Start-Sleep 6
+Shot "01_after_start"
+L "PROCESSES:`n$((Procs) -join "`n")"
+L "WINDOWS:`n$((Wins) -join "`n")"
+
+# ---- ffmpeg install through the app itself
+if (-not $st.ffmpeg) {
+  L "calling the app's own ffmpeg installer"
+  try { [void](Post "/api/install-ffmpeg") } catch { L "install call failed: $_" }
+  for ($i = 0; $i -lt 240; $i++) { Start-Sleep 2; $s = Get-St; if (-not $s.installing) { break } }
+  $st = Get-St
+  CK "app installs ffmpeg itself" $st.ffmpeg "path=$($st.ffmpegPath) err='$($st.error)'"
+}
+if (-not $st.ffmpeg) { L "falling back to choco ffmpeg"; choco install ffmpeg -y --no-progress | Out-Null; Post "/api/quit" | Out-Null; Start-Sleep 3; $proc = Start-Process $Exe -PassThru; $st = Wait-Api 40 }
+for ($i = 0; $i -lt 40; $i++) { $st = Get-St; if (-not $st.detecting) { break }; Start-Sleep 1 }
+L "encoder='$($st.encoder)' available=$($st.available -join ',') noDdagrab=$($st.noDdagrab) hw=$($st | ConvertTo-Json -Compress -Depth 4)"
+CK "encoder detected" ([bool]$st.encoder)
+Shot "02_ui_ready"
+
+# ---- window behaviour
+$r = Post "/api/window" @{ action = "min" }; Start-Sleep 2
+$w = Wins; L "after MIN:`n$($w -join "`n")"
+CK "minimise keeps app alive" (-not $proc.HasExited)
+CK "api still answers after minimise" ((Wait-Api 5) -ne $null)
+Shot "03_after_minimise"
+$r = Post "/api/show"; Start-Sleep 2; L "after SHOW:`n$((Wins) -join "`n")"; Shot "04_after_show"
+$r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after MAX: maximized=$($r.maximized)"; Shot "05_maximised"
+$r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after restore: maximized=$($r.maximized)"; Shot "06_restored"
+
+# ---- toast
+$t = Start-Process $Exe -ArgumentList "--toast ok `"Saved replay test`"" -PassThru; Start-Sleep 1.5; Shot "07_toast"; Start-Sleep 3
+
+# ---- capture
+$r = Post "/api/replay/start"; Start-Sleep 16
+$st = Get-St; CK "replay running" $st.replay.running "err='$($st.error)'"
+L "PROCESSES during replay:`n$((Procs) -join "`n")"
+$r = Post "/api/replay/save"; Start-Sleep 6
+$rec = Invoke-RestMethod "http://127.0.0.1:47831/api/recent"
+CK "replay saved a clip" (@($rec).Count -gt 0) ($rec | ConvertTo-Json -Compress -Depth 4)
+$clips = Get-ChildItem (Join-Path $env:USERPROFILE "Videos") -Recurse -Include *.mp4 -ErrorAction SilentlyContinue
+foreach ($c in $clips) {
+  L "clip $($c.FullName) $([int]($c.Length/1KB)) KB"
+  $ff = (Get-Command ffprobe -ErrorAction SilentlyContinue).Source
+  if (-not $ff) { $d = Split-Path (Get-Process -Id $proc.Id).Path; $ff = Join-Path (Split-Path $st.ffmpegPath) "ffprobe.exe" }
+  if ($ff -and (Test-Path $ff)) { L (& $ff -v error -show_entries "format=duration:stream=codec_name,width,height" -of csv=p=0 $c.FullName 2>&1 | Out-String) }
+}
+$r = Post "/api/screenshot"; Start-Sleep 4
+$pics = Get-ChildItem (Join-Path $env:USERPROFILE "Videos") -Recurse -Include *.png,*.jpg -ErrorAction SilentlyContinue
+CK "screenshot taken" (@($pics).Count -gt 0) ($pics.Name -join ",")
+foreach ($p in $pics) { Copy-Item $p.FullName (Join-Path $Out ("app_" + $p.Name)) }
+$r = Post "/api/record/start"; Start-Sleep 8; $st = Get-St; CK "recording runs" $st.record.running "err='$($st.error)'"
+$r = Post "/api/record/stop"; Start-Sleep 5; $st = Get-St; CK "recording stops" (-not $st.record.running) "err='$($st.error)'"
+$rec = Invoke-RestMethod "http://127.0.0.1:47831/api/recent"
+CK "recording listed" (@($rec | ? { $_.kind -eq "video" }).Count -gt 0)
+
+# trim
+$first = $rec | ? { $_.kind -eq "replay" } | Select-Object -First 1
+if ($first) { try { $tr = Post "/api/trim" @{ path = $first.path; start = 1.0; end = 4.0; precise = $false; replace = $false }; CK "trim works" $tr.ok ($tr | ConvertTo-Json -Compress) } catch { CK "trim works" $false "$_" } }
+
+# hotkey: Alt+F10 = save replay
+$before = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+[W]::keybd_event(0x12,0,0,0); [W]::keybd_event(0x79,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event(0x79,0,2,0); [W]::keybd_event(0x12,0,2,0)
+Start-Sleep 7
+$after = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+L "hotkey Alt+F10: clips before=$before after=$after lastKey=$((Get-St).shortcuts.lastKey)"
+CK "global hotkey saves replay" ($after -gt $before) "(synthetic keys; may not reach RegisterHotKey)"
+$st = Get-St; L "final error='$($st.error)'"
+Post "/api/replay/stop" | Out-Null
+Shot "08_end_of_capture"
+$cl = Join-Path $data "capture.log"; if (Test-Path $cl) { Copy-Item $cl (Join-Path $Out "capture.log") }
+Copy-Item (Join-Path $data "*.json") $Out -ErrorAction SilentlyContinue
+L "MEMORY at end:`n$((Procs) -join "`n")"
+
+# ---- updater (this exe is built as an old build number)
+$u = Post "/api/update/check"; Start-Sleep 6; $u = Invoke-RestMethod "http://127.0.0.1:47831/api/update"
+CK "update check finds a release" ($u.state -eq "available") ($u | ConvertTo-Json -Compress)
+if ($u.state -eq "available") {
+  $sizeBefore = (Get-Item $Exe).Length
+  [void](Post "/api/update/apply"); Start-Sleep 12
+  $st2 = Wait-Api 40
+  $sizeAfter = (Get-Item $Exe).Length
+  CK "update replaced exe and restarted" (($st2 -ne $null) -and ($sizeAfter -ne $sizeBefore)) "size $sizeBefore -> $sizeAfter, api back=$($st2 -ne $null), old exists=$(Test-Path ($Exe + '.old'))"
+  Start-Sleep 5; Shot "09_after_update"; L "after update procs:`n$((Procs) -join "`n")"
+}
+try { Post "/api/quit" | Out-Null } catch {}
+Start-Sleep 3
+L "leftover processes after quit: $(@(Procs).Count)"
+L "TOTAL FAILURES: $script:fail"
+exit 0

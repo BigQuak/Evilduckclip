@@ -75,6 +75,32 @@ jobs:
           name: EvilDuckClip-linux
           path: EvilDuckClip-x86_64.AppImage
 
+  wintest:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Build (as an old build number so the updater has something to update to)
+        working-directory: core
+        env:
+          EDC_BUILD: "1"
+        run: cargo build --release
+      - name: Run the app and test it
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force testrun | Out-Null
+          Copy-Item core/target/release/evilduckclip.exe testrun/EvilDuckClip-test.exe
+          ./ci/wintest.ps1 -Exe "$PWD/testrun/EvilDuckClip-test.exe" -Out "$PWD/results"
+      - name: Publish the results to the ci-results branch
+        if: always()
+        shell: bash
+        run: |
+          git config --global user.name "ci"; git config --global user.email "ci@users.noreply.github.com"
+          cd results && git init -q && git checkout -q -b ci-results && git add -A && git commit -qm "windows test results for ${{ github.sha }}" && git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-results
+
   release:
     needs: [windows, linux]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
