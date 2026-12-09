@@ -30,7 +30,7 @@ function Shot($name) {
 $H = @{ "X-GSR" = "1" }
 function Get-St { Invoke-RestMethod "http://127.0.0.1:47831/api/state" -TimeoutSec 20 }
 function Post($p, $o = @{}) { Invoke-RestMethod "http://127.0.0.1:47831$p" -Method Post -Headers $H -Body ($o | ConvertTo-Json -Depth 6) -ContentType "application/json" -TimeoutSec 120 }
-function Procs { Get-CimInstance Win32_Process -Filter "Name='evilduckclip.exe' or Name='EvilDuckClip-windows.exe'" | % { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "{0} pid={1} ws={2:N1}MB priv={3:N1}MB hwnd={4} :: {5}" -f $_.Name, $_.ProcessId, ($p.WorkingSet64/1MB), ($p.PrivateMemorySize64/1MB), $p.MainWindowHandle, $_.CommandLine } }
+function Procs { Get-CimInstance Win32_Process -Filter "Name like 'EvilDuck%' or Name like 'evilduck%' or Name like 'ffmpeg%'" | % { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; "{0} pid={1} ws={2:N1}MB priv={3:N1}MB hwnd={4} :: {5}" -f $_.Name, $_.ProcessId, ($p.WorkingSet64/1MB), ($p.PrivateMemorySize64/1MB), $p.MainWindowHandle, $_.CommandLine } }
 function Wins {
   Get-Process | ? { $_.Name -match "evilduckclip|msedgewebview2" -and $_.MainWindowHandle -ne 0 } | % {
     $r = New-Object W+RECT; [void][W]::GetWindowRect($_.MainWindowHandle, [ref]$r)
@@ -78,6 +78,18 @@ $r = Post "/api/show"; Start-Sleep 2; L "after SHOW:`n$((Wins) -join "`n")"; Sho
 $r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after MAX: maximized=$($r.maximized)"; Shot "05_maximised"
 $r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after restore: maximized=$($r.maximized)"; Shot "06_restored"
 
+# ---- tray icon (UI Automation over the taskbar notification area)
+try {
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $root = [System.Windows.Automation.AutomationElement]::RootElement
+  $cond = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+  $chev = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) | ? { $_.Current.Name -match "hidden icons|Show Hidden" } | Select-Object -First 1
+  if ($chev) { ($chev.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)).Invoke(); Start-Sleep 2; Shot "07a_tray_overflow" }
+  $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond) | ? { $_.Current.Name -match "EvilDuck" }
+  L "tray/taskbar buttons named EvilDuck*: $(($all | % { $_.Current.Name + ' [' + $_.Current.ClassName + ']' }) -join '; ')"
+  CK "tray icon is present" (@($all | ? { $_.Current.ClassName -match "Notify|Toolbar|TrayNotify|Overflow|Windows.UI" -or $_.Current.Name -match "tray|notification" }).Count -gt 0 -or @($all).Count -gt 1) "(heuristic)"
+  [System.Windows.Forms.SendKeys]::SendWait("{ESC}")
+} catch { L "tray probe failed: $_" }
 # ---- toast
 $t = Start-Process $Exe -ArgumentList "--toast ok `"Saved replay test`"" -PassThru; Start-Sleep 1.5; Shot "07_toast"; Start-Sleep 3
 
@@ -85,6 +97,10 @@ $t = Start-Process $Exe -ArgumentList "--toast ok `"Saved replay test`"" -PassTh
 $r = Post "/api/replay/start"; Start-Sleep 16
 $st = Get-St; CK "replay running" $st.replay.running "err='$($st.error)'"
 L "PROCESSES during replay:`n$((Procs) -join "`n")"
+$cpu0 = @{}; Get-Process | ? { $_.Name -match "EvilDuck|ffmpeg" } | % { $cpu0[$_.Id] = $_.TotalProcessorTime.TotalSeconds }
+Start-Sleep 10
+$cpuTxt = (Get-Process | ? { $cpu0.ContainsKey($_.Id) } | % { "{0}:{1:N1}%" -f $_.Name, ((($_.TotalProcessorTime.TotalSeconds - $cpu0[$_.Id]) / 10) * 100 / [Environment]::ProcessorCount * [Environment]::ProcessorCount) }) -join " "
+L "CPU over 10 s while replaying (percent of one core): $cpuTxt  cores=$([Environment]::ProcessorCount)"
 $r = Post "/api/replay/save"; Start-Sleep 6
 $rec = Invoke-RestMethod "http://127.0.0.1:47831/api/recent"
 CK "replay saved a clip" (@($rec).Count -gt 0) ($rec | ConvertTo-Json -Compress -Depth 4)
@@ -93,6 +109,7 @@ foreach ($c in $clips) {
   L "clip $($c.FullName) $([int]($c.Length/1KB)) KB"
   $ff = (Get-Command ffprobe -ErrorAction SilentlyContinue).Source
   if (-not $ff) { $d = Split-Path (Get-Process -Id $proc.Id).Path; $ff = Join-Path (Split-Path $st.ffmpegPath) "ffprobe.exe" }
+  if ($ff -and (Test-Path $ff)) { $n = & $ff -v error -count_packets -select_streams v:0 -show_entries "stream=nb_read_packets,avg_frame_rate" -of csv=p=0 $c.FullName 2>&1 | Out-String; L "video packets/avg_frame_rate: $n" }
   if ($ff -and (Test-Path $ff)) { L (& $ff -v error -show_entries "format=duration:stream=codec_name,width,height" -of csv=p=0 $c.FullName 2>&1 | Out-String) }
 }
 $r = Post "/api/screenshot"; Start-Sleep 4
@@ -115,7 +132,7 @@ Start-Sleep 7
 $after = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
 L "hotkey Alt+F10: clips before=$before after=$after lastKey=$((Get-St).shortcuts.lastKey)"
 CK "global hotkey saves replay" ($after -gt $before) "(synthetic keys; may not reach RegisterHotKey)"
-$st = Get-St; L "final error='$($st.error)'"
+$st = Get-St; L "final error='$($st.error)' hotkeyBad=$($st.hotkeyBad | ConvertTo-Json -Compress) labels=$($st.hotkeyLabels | ConvertTo-Json -Compress) shortcuts=$($st.shortcuts | ConvertTo-Json -Compress)"
 Post "/api/replay/stop" | Out-Null
 Shot "08_end_of_capture"
 $cl = Join-Path $data "capture.log"; if (Test-Path $cl) { Copy-Item $cl (Join-Path $Out "capture.log") }
@@ -126,11 +143,11 @@ L "MEMORY at end:`n$((Procs) -join "`n")"
 $u = Post "/api/update/check"; Start-Sleep 6; $u = Invoke-RestMethod "http://127.0.0.1:47831/api/update"
 CK "update check finds a release" ($u.state -eq "available") ($u | ConvertTo-Json -Compress)
 if ($u.state -eq "available") {
-  $sizeBefore = (Get-Item $Exe).Length
+  $sizeBefore = (Get-FileHash $Exe).Hash
   [void](Post "/api/update/apply"); Start-Sleep 12
   $st2 = Wait-Api 40
-  $sizeAfter = (Get-Item $Exe).Length
-  CK "update replaced exe and restarted" (($st2 -ne $null) -and ($sizeAfter -ne $sizeBefore)) "size $sizeBefore -> $sizeAfter, api back=$($st2 -ne $null), old exists=$(Test-Path ($Exe + '.old'))"
+  $sizeAfter = (Get-FileHash $Exe).Hash; $u2 = Invoke-RestMethod "http://127.0.0.1:47831/api/update" -ErrorAction SilentlyContinue; L "after update: $($u2 | ConvertTo-Json -Compress)"
+  CK "update replaced exe and restarted" (($st2 -ne $null) -and ($sizeAfter -ne $sizeBefore)) "hash $($sizeBefore.Substring(0,8)) -> $($sizeAfter.Substring(0,8)), api back=$($st2 -ne $null), old exists=$(Test-Path ($Exe + '.old'))"
   Start-Sleep 5; Shot "09_after_update"; L "after update procs:`n$((Procs) -join "`n")"
 }
 try { Post "/api/quit" | Out-Null } catch {}
