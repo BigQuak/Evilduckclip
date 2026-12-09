@@ -1,0 +1,29 @@
+[package]
+name = "evilduckclip-ui"
+version = "4.3.0"
+edition = "2021"
+
+[[bin]]
+name = "evilduckclip-ui"
+path = "src/main.rs"
+
+[dependencies]
+tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
+wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+gdk = "0.19"
+gdk-pixbuf = "0.22"
+cairo-rs = "0.22"
+pango = "0.22"
+pangocairo = "0.22"
+glib = "0.22"
+webkit2gtk = "3"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

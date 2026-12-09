@@ -1,0 +1,1501 @@
+//! The application core: settings, ffmpeg orchestration, replay ring, recording, clips.
+use crate::appname::{app_folder_name, sanitize_folder, win_base, DESKTOP};
+use crate::clip;
+use crate::hk::*;
+use crate::plat::*;
+use crate::way::{give_fd3, open_wayland, raw_fd, way_input, WaySrc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
+
+pub const LISTEN: &str = "127.0.0.1:47831";
+pub const VERSION: &str = "4.3";
+pub const SEG_SECONDS: i64 = 2;
+#[cfg(unix)]
+const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
+#[cfg(windows)]
+const CAPTURE_MISSING: &str = "this ffmpeg is too old (needs 6.1 or newer)";
+
+#[cfg(unix)]
+#[path = "cap_unix.rs"]
+mod cap;
+#[cfg(windows)]
+#[path = "cap_win.rs"]
+mod cap;
+
+// ---------------------------------------------------------------- settings
+
+fn nul<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub fps: i64,
+    pub codec: String,
+    pub quality: String,
+    pub encoder: String,
+    pub replay_seconds: i64,
+    pub monitor: i64,
+    pub audio_device: String,
+    pub cursor: bool,
+    pub sounds: bool,
+    pub no_indicator: bool,
+    pub output_dir: String,
+    pub hotkeys: String,
+    #[serde(deserialize_with = "nul")]
+    pub hotkey_custom: [String; HK_COUNT],
+    pub capture: String,
+    pub app_folders: bool,
+    #[serde(deserialize_with = "nul")]
+    pub aliases: HashMap<String, String>,
+    #[serde(deserialize_with = "nul")]
+    pub blacklist: Vec<String>,
+}
+
+pub fn default_settings() -> Settings {
+    Settings {
+        fps: 60, codec: "h264".into(), quality: "very_high".into(), encoder: "auto".into(), replay_seconds: 60,
+        monitor: 0, cursor: true, sounds: true, hotkeys: "auto".into(), app_folders: true, capture: "screen".into(),
+        output_dir: home().join("Videos").join("EvilDuckClip").to_string_lossy().to_string(),
+        ..Default::default()
+    }
+}
+
+fn one_of(v: &str, l: &[&str]) -> bool {
+    l.contains(&v)
+}
+
+pub fn clean_blacklist(inp: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = vec![];
+    for b in inp {
+        let b: String = b.trim().chars().take(80).collect();
+        let k = b.to_lowercase();
+        if b.is_empty() || seen.contains(&k) || out.len() >= 40 {
+            continue;
+        }
+        seen.insert(k);
+        out.push(b);
+    }
+    out
+}
+
+pub fn sanitize(mut s: Settings, monitors: usize) -> Settings {
+    let d = default_settings();
+    if s.fps < 15 || s.fps > 240 { s.fps = d.fps; }
+    if !one_of(&s.codec, &["h264", "hevc", "av1"]) { s.codec = d.codec.clone(); }
+    if !one_of(&s.quality, &["medium", "high", "very_high", "ultra"]) { s.quality = d.quality.clone(); }
+    if !one_of(&s.encoder, &["auto", "nvenc", "amf", "qsv", "vaapi", "cpu"]) { s.encoder = d.encoder.clone(); }
+    if s.replay_seconds < 10 || s.replay_seconds > 3600 { s.replay_seconds = d.replay_seconds; }
+    if s.monitor < 0 || s.monitor as usize >= monitors { s.monitor = 0; }
+    if !one_of(&s.capture, &["screen", "game"]) { s.capture = d.capture.clone(); }
+    if !one_of(&s.hotkeys, &["auto", "shadowplay", "ctrlshift", "quak", "custom"]) { s.hotkeys = d.hotkeys.clone(); }
+    for h in s.hotkey_custom.iter_mut() {
+        *h = normalize_combo(h);
+    }
+    if s.hotkey_custom[0].is_empty() {
+        s.hotkey_custom[0] = "Ctrl+Shift+F8".into(); // the overlay key is the way back to this window
+    }
+    let mut clean = HashMap::new();
+    for (k, v) in &s.aliases {
+        let (k, v) = (k.trim().to_lowercase(), sanitize_folder(v));
+        if !k.is_empty() && !v.is_empty() && clean.len() < 200 {
+            clean.insert(k, v);
+        }
+    }
+    s.aliases = clean;
+    s.blacklist = clean_blacklist(&s.blacklist);
+    if s.output_dir.trim().is_empty() { s.output_dir = d.output_dir; }
+    s
+}
+
+pub fn encoder_names(kind: &str, codec: &str) -> &'static str {
+    match (kind, codec) {
+        ("nvenc", "h264") => "h264_nvenc", ("nvenc", "hevc") => "hevc_nvenc", ("nvenc", "av1") => "av1_nvenc",
+        ("amf", "h264") => "h264_amf", ("amf", "hevc") => "hevc_amf", ("amf", "av1") => "av1_amf",
+        ("qsv", "h264") => "h264_qsv", ("qsv", "hevc") => "hevc_qsv", ("qsv", "av1") => "av1_qsv",
+        ("vaapi", "h264") => "h264_vaapi", ("vaapi", "hevc") => "hevc_vaapi", ("vaapi", "av1") => "av1_vaapi",
+        ("cpu", "h264") => "libx264", ("cpu", "hevc") => "libx265", ("cpu", "av1") => "libsvtav1",
+        _ => "",
+    }
+}
+
+#[cfg(unix)]
+pub fn encoder_order() -> &'static [&'static str] {
+    &["nvenc", "vaapi", "cpu"]
+}
+#[cfg(windows)]
+pub fn encoder_order() -> &'static [&'static str] {
+    &["nvenc", "amf", "qsv", "cpu"]
+}
+
+fn quality_value(q: &str) -> &'static str {
+    match q {
+        "medium" => "30",
+        "high" => "26",
+        "ultra" => "19",
+        _ => "23",
+    }
+}
+
+fn cpu_preset(recording: bool) -> &'static str {
+    if recording { "veryfast" } else { "ultrafast" }
+}
+
+pub fn enc_args(kind: &str, name: &str, s: &Settings, mp4: bool) -> Vec<String> {
+    let q = quality_value(&s.quality);
+    let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut a = match kind {
+        "nvenc" => v(&["-c:v", name, "-preset", "p4", "-rc", "vbr", "-cq", q, "-b:v", "0", "-forced-idr", "1"]),
+        "amf" => v(&["-c:v", name, "-quality", "balanced", "-rc", "cqp", "-qp_i", q, "-qp_p", q]),
+        "qsv" => v(&["-c:v", name, "-preset", "medium", "-global_quality", q]),
+        "vaapi" => v(&["-c:v", name, "-rc_mode", "CQP", "-qp", q]),
+        _ => {
+            if s.codec == "av1" {
+                v(&["-c:v", name, "-preset", "8", "-crf", q])
+            } else {
+                v(&["-c:v", name, "-preset", cpu_preset(mp4), "-tune", "zerolatency", "-threads", "4", "-crf", q])
+            }
+        }
+    };
+    a.push("-g".into());
+    a.push((s.fps * 2).to_string());
+    if s.codec == "hevc" && mp4 {
+        a.push("-tag:v".into());
+        a.push("hvc1".into());
+    }
+    a
+}
+
+pub fn spoken_duration(sec: i64) -> String {
+    if sec >= 60 && sec % 60 == 0 {
+        let m = sec / 60;
+        return if m == 1 { "1 minute".into() } else { format!("{} minutes", m) };
+    }
+    if sec == 1 { "1 second".into() } else { format!("{} seconds", sec) }
+}
+
+// ---------------------------------------------------------------- running ffmpeg
+
+/// Runs a program to completion and returns (combined stdout+stderr, success).
+pub fn run_capture(prog: &str, args: &[String], timeout: Duration, fd3: Option<i32>) -> (String, bool) {
+    let (r, w) = match std::io::pipe() {
+        Ok(p) => p,
+        Err(_) => return ("pipe failed".into(), false),
+    };
+    let w2 = w.try_clone().unwrap();
+    let mut cmd = Command::new(prog);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::from(w)).stderr(Stdio::from(w2));
+    hide_window(&mut cmd);
+    if let Some(fd) = fd3 {
+        give_fd3(&mut cmd, fd);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (e.to_string(), false),
+    };
+    drop(cmd);
+    let reader = std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
+        use std::io::Read;
+        let mut f = r;
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 8192];
+        loop {
+            match f.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < 2_000_000 {
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                }
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }).unwrap();
+    let t0 = Instant::now();
+    let mut ok = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                ok = st.success();
+                break;
+            }
+            Ok(None) => {
+                if t0.elapsed() > timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => break,
+        }
+    }
+    (reader.join().unwrap_or_default(), ok)
+}
+
+type Done = Arc<(Mutex<bool>, Condvar)>;
+
+pub struct Proc {
+    pid: i32,
+    stdin: Mutex<Option<ChildStdin>>,
+    done: Done,
+    pub log: String,
+    closed: AtomicBool,
+    pub bo: bool,
+    aux_pid: i32, // the Wayland frame source, killed with ffmpeg (0 = none)
+}
+
+impl Proc {
+    pub fn exited(&self) -> bool {
+        *self.done.0.lock().unwrap()
+    }
+    pub fn wait_done(&self, t: Duration) -> bool {
+        let g = self.done.0.lock().unwrap();
+        let (g, _) = self.done.1.wait_timeout_while(g, t, |d| !*d).unwrap();
+        *g
+    }
+    pub fn kill(&self) {
+        if !self.exited() {
+            kill_pid(self.pid);
+        }
+    }
+    fn quit(&self) {
+        let mut g = self.stdin.lock().unwrap();
+        if let Some(s) = g.as_mut() {
+            let _ = s.write_all(b"q");
+            let _ = s.flush();
+        }
+        *g = None; // closes the pipe
+        self.closed.store(true, Ordering::SeqCst);
+    }
+    /// Talks to a running ffmpeg (its interactive command line).
+    pub fn send_cmd(&self, line: &str) {
+        if self.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(s) = self.stdin.lock().unwrap().as_mut() {
+            let _ = s.write_all(format!("{}\n", line).as_bytes());
+            let _ = s.flush();
+        }
+    }
+}
+
+pub fn stop_proc(p: &Proc) {
+    p.quit();
+    if !p.wait_done(Duration::from_secs(20)) {
+        p.kill();
+        p.wait_done(Duration::from_secs(5));
+    }
+}
+
+/// Ends a process whose output is thrown away (the replay buffer): ask politely, then do not wait long.
+pub fn stop_proc_fast(p: &Proc) {
+    p.quit();
+    if p.aux_pid > 0 {
+        kill_pid(p.aux_pid); // ffmpeg sees the end of its input at once
+    }
+    if !p.wait_done(Duration::from_millis(1500)) {
+        p.kill();
+        p.wait_done(Duration::from_secs(5));
+    }
+}
+
+pub struct Session {
+    pub p: Arc<Proc>,
+    pub started: Instant,
+    pub stopping: AtomicBool,
+    pub stalled: AtomicBool,
+    pub out_path: String,
+}
+
+#[derive(Serialize, Clone, Default)]
+pub struct Toast {
+    pub id: i64,
+    pub text: String,
+    pub kind: String,
+}
+
+pub struct Inner {
+    pub hk_last: String,
+    pub hk_last_at: Option<Instant>,
+    pub replay_stop: Option<Done>,
+    pub conv_cpu: bool,
+    pub restarts: Vec<Instant>,
+    pub ffmpeg: String,
+    pub has_dd: bool,
+    pub blackout: bool,
+    pub settings: Settings,
+    pub replay: Option<Arc<Session>>,
+    pub record: Option<Arc<Session>>,
+    pub probe_cache: HashMap<String, bool>,
+    pub detecting: bool,
+    pub installing: bool,
+    pub toast: Toast,
+    pub last_err: String,
+    pub ui: bool,
+    pub ui_started: Instant,
+    pub hiding: bool,
+    pub hotkey_bad: Vec<String>,
+    pub hotkey_labs: [String; HK_COUNT],
+    pub cur_hwnd: u32,
+    pub cur_path: String,
+    pub cur_pid: u32,
+    pub info_cache: HashMap<String, (String, String)>,
+    pub audio_cache: Option<Vec<String>>,
+    pub audio_at: Instant,
+}
+
+pub struct App {
+    pub m: Mutex<Inner>,
+    pub data_dir: PathBuf,
+    pub seg_dir: PathBuf,
+    pub token: String,
+    pub trim_mu: Mutex<()>,
+}
+
+static APP: OnceLock<App> = OnceLock::new();
+
+pub fn app() -> &'static App {
+    APP.get().expect("app not initialised")
+}
+
+pub fn init_app() -> &'static App {
+    let data_dir = data_root().join(DATA_DIR_NAME);
+    let _ = fs::create_dir_all(&data_dir);
+    let token = {
+        use std::hash::{BuildHasher, Hasher};
+        let mut t = String::new();
+        for _ in 0..2 {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher(); // seeded by the OS
+            h.write_u64(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0));
+            t += &format!("{:016x}", h.finish());
+        }
+        t
+    };
+    let inner = Inner {
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, restarts: vec![],
+        ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
+        probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
+        ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
+        cur_hwnd: 0, cur_path: String::new(), cur_pid: 0, info_cache: HashMap::new(), audio_cache: None, audio_at: Instant::now(),
+    };
+    let a = App { m: Mutex::new(inner), seg_dir: data_dir.join("segments"), data_dir, token, trim_mu: Mutex::new(()) };
+    let _ = APP.set(a);
+    let a = app();
+    a.load_settings();
+    a.m.lock().unwrap().ffmpeg = find_ffmpeg();
+    a.check_ffmpeg();
+    a
+}
+
+type G<'a> = MutexGuard<'a, Inner>;
+
+#[derive(Serialize)]
+pub struct EncKind {
+    pub kind: String,
+    pub label: String,
+}
+
+#[derive(Serialize)]
+pub struct RecentItem {
+    pub name: String,
+    pub path: String,
+    pub folder: String,
+    pub kind: String,
+    #[serde(rename = "sizeMB")]
+    pub size_mb: f64,
+    pub when: String,
+}
+
+fn gpu_for(vendor: &str) -> String {
+    hardware().gpus.iter().find(|g| g.to_lowercase().contains(vendor)).cloned().unwrap_or_default()
+}
+
+fn encoder_label(kind: &str) -> String {
+    let with = |base: &str, gpu: String| if gpu.is_empty() { base.to_string() } else { format!("{} ({})", base, gpu) };
+    match kind {
+        "nvenc" => with("NVIDIA NVENC", gpu_for("nvidia")),
+        "amf" => with("AMD AMF", gpu_for("amd")),
+        "qsv" => with("Intel Quick Sync", gpu_for("intel")),
+        "vaapi" => {
+            let mut g = gpu_for("amd");
+            if g.is_empty() { g = gpu_for("intel"); }
+            if g.is_empty() { g = gpu_for("nvidia"); }
+            with("Hardware (VAAPI)", g)
+        }
+        _ => {
+            let c = &hardware().cpu;
+            if c.is_empty() { "CPU software".into() } else { format!("CPU software ({})", c) }
+        }
+    }
+}
+
+fn norm_app(s: &str) -> String {
+    let s = s.trim().to_lowercase();
+    s.strip_suffix(".exe").unwrap_or(&s).to_string()
+}
+
+impl App {
+    fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    fn load_settings(&self) {
+        let Ok(b) = fs::read(self.settings_path()) else { return };
+        let Ok(serde_json::Value::Object(over)) = serde_json::from_slice::<serde_json::Value>(&b) else { return };
+        let mut g = self.m.lock().unwrap();
+        let mut base = serde_json::to_value(&g.settings).unwrap();
+        if let Some(o) = base.as_object_mut() {
+            for (k, v) in over {
+                o.insert(k, v);
+            }
+        }
+        if let Ok(s) = serde_json::from_value::<Settings>(base) {
+            g.settings = sanitize(s, monitor_count());
+        }
+    }
+
+    pub fn save_settings_locked(&self, g: &G) {
+        if let Ok(b) = serde_json::to_vec_pretty(&g.settings) {
+            let _ = fs::write(self.settings_path(), b);
+        }
+    }
+
+    pub fn ffmpeg(&self) -> String {
+        self.m.lock().unwrap().ffmpeg.clone()
+    }
+
+    pub fn check_ffmpeg(&self) {
+        let ff = self.ffmpeg();
+        {
+            self.m.lock().unwrap().has_dd = false;
+        }
+        if ff.is_empty() {
+            return;
+        }
+        let dd = self.capture_supported();
+        self.m.lock().unwrap().has_dd = dd;
+        std::thread::Builder::new().stack_size(256 * 1024).spawn(|| app().detect_encoders()).ok();
+    }
+
+    pub fn run_ff(&self, timeout: Duration, args: &[String]) -> (String, bool) {
+        run_capture(&self.ffmpeg(), args, timeout, None)
+    }
+
+
+    pub fn probe(&self, name: &str) -> bool {
+        if let Some(v) = self.m.lock().unwrap().probe_cache.get(name) {
+            return *v;
+        }
+        let Some(args) = self.probe_args(name) else { return false };
+        let (_, ok) = self.run_ff(Duration::from_secs(25), &args);
+        self.m.lock().unwrap().probe_cache.insert(name.to_string(), ok);
+        ok
+    }
+
+    fn detect_encoders(&self) {
+        self.m.lock().unwrap().detecting = true;
+        for &k in encoder_order() {
+            for c in ["h264", "hevc", "av1"] {
+                self.probe(encoder_names(k, c));
+            }
+        }
+        self.m.lock().unwrap().detecting = false;
+    }
+
+    pub fn resolve_encoder(&self, s: &Settings) -> Result<(String, String), String> {
+        let order: Vec<&str> = if s.encoder != "auto" { vec![s.encoder.as_str()] } else { encoder_order().to_vec() };
+        for k in order {
+            let n = encoder_names(k, &s.codec);
+            if !n.is_empty() && self.probe(n) {
+                return Ok((k.to_string(), n.to_string()));
+            }
+        }
+        Err(format!("no working {} encoder found for this setting - try another codec or encoder", s.codec.to_uppercase()))
+    }
+
+    pub fn enc_kinds(&self) -> Vec<EncKind> {
+        let cache = self.m.lock().unwrap().probe_cache.clone();
+        let mut out = vec![];
+        for &k in encoder_order() {
+            for c in ["h264", "hevc", "av1"] {
+                if cache.get(encoder_names(k, c)).copied().unwrap_or(false) {
+                    out.push(EncKind { kind: k.into(), label: encoder_label(k) });
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn hardware_line(&self) -> String {
+        let h = hardware();
+        let mut parts = vec![];
+        if !h.gpus.is_empty() {
+            parts.push(format!("GPU: {}", h.gpus.join(", ")));
+        }
+        if !h.cpu.is_empty() {
+            parts.push(format!("CPU: {}", h.cpu));
+        }
+        parts.join("   |   ")
+    }
+
+    // ------------------------------------------------------------ foreground program / blacklist
+
+    pub fn current_app(&self) -> (u32, String, u32, bool) {
+        let f = foreground();
+        let mut g = self.m.lock().unwrap();
+        if !f.is_self && !f.path.is_empty() {
+            g.cur_hwnd = f.hwnd;
+            g.cur_path = f.path.clone();
+            g.cur_pid = f.pid;
+            return (f.hwnd, f.path, f.pid, true);
+        }
+        (g.cur_hwnd, g.cur_path.clone(), g.cur_pid, false)
+    }
+
+    pub fn resolve_app(&self, path: &str) -> (String, String) {
+        let (cached, aliases) = {
+            let g = self.m.lock().unwrap();
+            (g.info_cache.get(path).cloned(), g.settings.aliases.clone())
+        };
+        let info = match cached {
+            Some(i) => i,
+            None => {
+                let i = version_strings(path);
+                self.m.lock().unwrap().info_cache.insert(path.to_string(), i.clone());
+                i
+            }
+        };
+        (app_folder_name(path, &info.0, &info.1, &aliases), win_base(path).to_lowercase())
+    }
+
+    pub fn matches_blacklist(&self, path: &str) -> bool {
+        let list = self.m.lock().unwrap().settings.blacklist.clone();
+        if list.is_empty() || path.is_empty() {
+            return false;
+        }
+        let (name, exe) = self.resolve_app(path);
+        let (n, e) = (norm_app(&name), norm_app(&exe));
+        list.iter().any(|b| {
+            let nb = norm_app(b);
+            !nb.is_empty() && (nb == n || nb == e)
+        })
+    }
+
+    pub fn set_blackout(&self, v: bool) {
+        let procs: Vec<Arc<Proc>> = {
+            let mut g = self.m.lock().unwrap();
+            if g.blackout == v {
+                return;
+            }
+            g.blackout = v;
+            [&g.replay, &g.record].iter().filter_map(|s| s.as_ref()).filter(|s| s.p.bo).map(|s| s.p.clone()).collect()
+        };
+        for p in procs {
+            p.send_cmd(&format!("cdrawbox@bo -1 enable {}", v as i32));
+        }
+    }
+
+    pub fn track_foreground(&self) {
+        loop {
+            std::thread::sleep(Duration::from_millis(700));
+            let f = foreground();
+            {
+                let mut g = self.m.lock().unwrap();
+                if !f.is_self && !f.path.is_empty() {
+                    g.cur_hwnd = f.hwnd;
+                    g.cur_path = f.path.clone();
+                    g.cur_pid = f.pid;
+                }
+            }
+            self.set_blackout(!f.is_self && !f.path.is_empty() && self.matches_blacklist(&f.path));
+        }
+    }
+
+    fn game_region(&self) -> Option<(i32, i32, i32, i32)> {
+        let (hwnd, path, pid, live) = self.current_app();
+        if hwnd == 0 || path.is_empty() || (!live && !process_alive(pid)) {
+            return None;
+        }
+        if self.resolve_app(&path).0 == DESKTOP {
+            return None;
+        }
+        window_region(hwnd)
+    }
+
+    pub fn target_folder(&self) -> String {
+        let (_, path, pid, live) = self.current_app();
+        if path.is_empty() || (!live && !process_alive(pid)) {
+            return DESKTOP.into();
+        }
+        self.resolve_app(&path).0
+    }
+
+    pub fn out_dir(&self, s: &Settings) -> Result<PathBuf, String> {
+        let mut dir = PathBuf::from(&s.output_dir);
+        if s.app_folders {
+            dir = dir.join(self.target_folder());
+        }
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+
+    // ------------------------------------------------------------ capture arguments
+
+
+    fn blackout_link(&self, s: &Settings) -> String {
+        if s.blacklist.is_empty() {
+            return String::new();
+        }
+        let on = self.m.lock().unwrap().blackout as i32;
+        format!("drawbox@bo=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable={}", on)
+    }
+
+
+    // ------------------------------------------------------------ sessions
+
+    fn start_ff(&self, tag: &str, args: &[String], dir: &Path, ws: Option<WaySrc>) -> Result<Arc<Proc>, String> {
+        let ff = self.ffmpeg();
+        let log_path = self.data_dir.join(format!("ffmpeg-{}.log", tag));
+        let lf = fs::File::create(&log_path).map_err(|e| e.to_string())?;
+        let lf2 = lf.try_clone().map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(&ff);
+        cmd.args(args).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::from(lf)).stderr(Stdio::from(lf2));
+        nice_child(&mut cmd);
+        let mut ws = ws;
+        if let Some(w) = &ws {
+            if let Some(f) = &w.frames {
+                give_fd3(&mut cmd, raw_fd(f));
+            }
+        }
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                if let Some(w) = ws.as_mut() {
+                    w.kill();
+                }
+                return Err(e.to_string());
+            }
+        };
+        let aux_pid = ws.as_mut().map(|w| {
+            w.frames = None; // ffmpeg has its own copy now
+            w.pid
+        }).unwrap_or(0);
+        after_start(child.id());
+        let stdin = child.stdin.take();
+        let done: Done = Arc::new((Mutex::new(false), Condvar::new()));
+        let p = Arc::new(Proc {
+            pid: child.id() as i32,
+            stdin: Mutex::new(stdin),
+            done: done.clone(),
+            log: log_path.to_string_lossy().to_string(),
+            closed: AtomicBool::new(false),
+            bo: args.iter().any(|a| a.contains("drawbox@bo")),
+            aux_pid,
+        });
+        std::thread::Builder::new().stack_size(128 * 1024).spawn(move || {
+            let _ = child.wait();
+            if aux_pid > 0 {
+                kill_pid(aux_pid);
+            }
+            *done.0.lock().unwrap() = true;
+            done.1.notify_all();
+        }).ok();
+        Ok(p)
+    }
+
+    pub fn set_err(&self, msg: &str) {
+        self.m.lock().unwrap().last_err = msg.to_string();
+    }
+
+    pub fn notify(&self, kind: &str, text: &str) {
+        let (sounds, indicator) = {
+            let mut g = self.m.lock().unwrap();
+            g.toast = Toast { id: g.toast.id + 1, text: text.into(), kind: kind.into() };
+            (g.settings.sounds, !g.settings.no_indicator)
+        };
+        if indicator && (kind == "ok" || kind == "err") {
+            show_indicator(text, kind);
+        }
+        if !sounds {
+            return;
+        }
+        match kind {
+            "ok" => beep(988),
+            "rec" => beep(784),
+            "err" => beep(330),
+            _ => {}
+        }
+    }
+
+    fn ready(&self, g: &G) -> Result<(), String> {
+        if g.ffmpeg.is_empty() {
+            return Err("ffmpeg is not installed".into());
+        }
+        if !g.has_dd {
+            return Err(CAPTURE_MISSING.into());
+        }
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Result<Settings, String> {
+        let g = self.m.lock().unwrap();
+        self.ready(&g)?;
+        Ok(g.settings.clone())
+    }
+
+    fn segments_ready(&self) -> bool {
+        fs::read_dir(&self.seg_dir).map(|r| {
+            r.flatten().any(|e| {
+                e.file_name().to_string_lossy().ends_with(".ts") && e.metadata().map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+            })
+        }).unwrap_or(false)
+    }
+
+    /// Drops sessions whose ffmpeg died on its own and records why.
+    /// A tiny rolling diagnostic log next to the settings (capture.log), for "why did it switch / stop".
+    pub fn log_line(&self, line: &str) {
+        use std::io::Write;
+        let p = self.data_dir.join("capture.log");
+        if fs::metadata(&p).map(|m| m.len() > 200_000).unwrap_or(false) {
+            let _ = fs::remove_file(&p);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+            let t = local_fmt(SystemTime::now(), "%Y-%m-%d %H:%M:%S");
+            let _ = writeln!(f, "[{}] {}", t, line.replace('\n', " | "));
+        }
+    }
+
+    pub fn reap_locked(&self, g: &mut G) {
+        for tag in ["replay", "record"] {
+            let s = if tag == "replay" { g.replay.clone() } else { g.record.clone() };
+            let Some(s) = s else { continue };
+            // watchdog: running a while without a single video segment on disk means the capture is stuck
+            if tag == "replay" && !s.stopping.load(Ordering::SeqCst) && !s.stalled.load(Ordering::SeqCst) && !s.p.exited()
+                && s.started.elapsed() > Duration::from_secs(12) && !self.segments_ready()
+            {
+                s.stalled.store(true, Ordering::SeqCst);
+                s.p.kill();
+                s.p.wait_done(Duration::from_millis(300));
+            }
+            if s.p.exited() && !s.stopping.load(Ordering::SeqCst) {
+                let mut msg = tail_log(&s.p.log);
+                if msg.is_empty() {
+                    msg = if s.stalled.load(Ordering::SeqCst) { "the screen capture produced no video".into() } else { "ffmpeg stopped unexpectedly".into() };
+                }
+                let failed_fast = s.started.elapsed() < Duration::from_secs(15) || s.stalled.load(Ordering::SeqCst);
+                // Only a capture problem justifies the slower, safer path. An encoder or microphone error must not
+                // push everyone onto it (on Windows that path grabs every display and is much heavier).
+                let lower = msg.to_lowercase();
+                let capture_issue = cfg!(unix)
+                    || s.stalled.load(Ordering::SeqCst)
+                    || ["ddagrab", "d3d11", "duplicat", "acquirenextframe", "887a", "dxgi", "output_idx", "external library", "hwdownload"]
+                        .iter()
+                        .any(|k| lower.contains(k));
+                if failed_fast && !g.conv_cpu && capture_issue {
+                    g.conv_cpu = true; // switch to the safer (slower) capture path after a quick failure
+                    self.log_line(&format!("{} capture failed, switching to the compatibility path: {}", tag, msg));
+                } else if failed_fast {
+                    self.log_line(&format!("{} stopped quickly (not a capture problem): {}", tag, msg));
+                }
+                if tag == "replay" && (failed_fast || msg.contains("AcquireNextFrame") || msg.contains("887a00") || msg.contains("Generic error in an external library")) {
+                    let now = Instant::now();
+                    g.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
+                    g.restarts.push(now);
+                    if g.restarts.len() <= 4 {
+                        g.replay = None;
+                        std::thread::spawn(|| {
+                            std::thread::sleep(Duration::from_millis(1500));
+                            if let Err(e) = app().start_replay() {
+                                app().set_err(&e);
+                            }
+                        });
+                        continue;
+                    }
+                }
+                g.last_err = format!("{} stopped: {}", tag, msg);
+                g.toast = Toast { id: g.toast.id + 1, text: "Capture stopped - see the message in the app".into(), kind: "err".into() };
+                if tag == "replay" { g.replay = None } else { g.record = None }
+            }
+        }
+    }
+
+    pub fn start_record(&self) -> Result<(), String> {
+        let s = self.snapshot()?;
+        {
+            let mut g = self.m.lock().unwrap();
+            self.reap_locked(&mut g);
+            if g.record.is_some() {
+                return Err("already recording".into());
+            }
+        }
+        let (kind, name) = self.resolve_encoder(&s)?;
+        let dir = self.out_dir(&s)?;
+        let out = dir.join(format!("{}.mp4", local_fmt(SystemTime::now(), "Video_%Y-%m-%d_%H-%M-%S"))).to_string_lossy().to_string();
+        let ws = if is_wayland() { Some(self.open_way(&s, s.fps, 0)?) } else { None };
+        let (inp, outs, note) = match self.capture_args(&s, &kind, ws.as_ref()) {
+            Ok(x) => x,
+            Err(e) => {
+                if let Some(mut w) = ws {
+                    w.kill();
+                }
+                return Err(e);
+            }
+        };
+        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-y"]);
+        args.extend(inp);
+        args.extend(outs);
+        args.extend(enc_args(&kind, &name, &s, true));
+        args.extend(sv(&["-movflags", "+faststart", &out]));
+        let p = self.start_ff("record", &args, &dir, ws)?;
+        {
+            let mut g = self.m.lock().unwrap();
+            g.record = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: out }));
+            g.last_err.clear();
+        }
+        self.notify("rec", &with_note("Recording started", &note));
+        Ok(())
+    }
+
+    pub fn stop_record(&self) -> Result<(), String> {
+        let s = {
+            let g = self.m.lock().unwrap();
+            let Some(s) = g.record.clone() else { return Err("not recording".into()) };
+            s.stopping.store(true, Ordering::SeqCst);
+            s
+        };
+        stop_proc(&s.p);
+        self.m.lock().unwrap().record = None;
+        let ok = fs::metadata(&s.out_path).map(|m| m.len() > 0).unwrap_or(false);
+        if ok {
+            let folder = Path::new(&s.out_path).parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            self.notify("ok", &format!("Saved a recording to \"{}\"", folder));
+        } else {
+            self.notify("err", "Recording failed - see the message in the app");
+            self.set_err(&format!("record: {}", tail_log(&s.p.log)));
+        }
+        Ok(())
+    }
+
+    pub fn start_replay(&self) -> Result<(), String> {
+        let s = self.snapshot()?;
+        let prev = {
+            let mut g = self.m.lock().unwrap();
+            self.reap_locked(&mut g);
+            if g.replay.is_some() {
+                return Err("Instant Replay is already on".into());
+            }
+            g.replay_stop.clone()
+        };
+        if let Some(d) = prev {
+            let g = d.0.lock().unwrap();
+            let _ = d.1.wait_timeout_while(g, Duration::from_secs(6), |x| !*x);
+        }
+        let (kind, name) = self.resolve_encoder(&s)?;
+        let _ = fs::remove_dir_all(&self.seg_dir);
+        fs::create_dir_all(&self.seg_dir).map_err(|e| e.to_string())?;
+        let wrap = (s.replay_seconds + SEG_SECONDS - 1) / SEG_SECONDS + 3;
+        let ws = if is_wayland() { Some(self.open_way(&s, s.fps, 0)?) } else { None };
+        let (inp, outs, note) = match self.capture_args(&s, &kind, ws.as_ref()) {
+            Ok(x) => x,
+            Err(e) => {
+                if let Some(mut w) = ws {
+                    w.kill();
+                }
+                return Err(e);
+            }
+        };
+        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-y"]);
+        args.extend(inp);
+        args.extend(outs);
+        args.extend(enc_args(&kind, &name, &s, false));
+        args.extend(sv(&["-force_key_frames", &format!("expr:gte(t,n_forced*{})", SEG_SECONDS), "-f", "segment",
+            "-segment_time", &SEG_SECONDS.to_string(), "-segment_wrap", &wrap.to_string(), "-segment_format", "mpegts", "seg%04d.ts"]));
+        let p = self.start_ff("replay", &args, &self.seg_dir, ws)?;
+        {
+            let mut g = self.m.lock().unwrap();
+            g.replay = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: String::new() }));
+            g.last_err.clear();
+        }
+        self.notify("rec", &with_note("Instant Replay is on", &note));
+        Ok(())
+    }
+
+    pub fn stop_replay(&self) -> Result<(), String> {
+        let (s, done) = {
+            let mut g = self.m.lock().unwrap();
+            let Some(s) = g.replay.take() else { return Err("Instant Replay is off".into()) };
+            s.stopping.store(true, Ordering::SeqCst);
+            let done: Done = Arc::new((Mutex::new(false), Condvar::new()));
+            g.replay_stop = Some(done.clone());
+            (s, done)
+        };
+        std::thread::spawn(move || {
+            stop_proc_fast(&s.p);
+            *done.0.lock().unwrap() = true;
+            done.1.notify_all();
+        });
+        self.notify("info", "Instant Replay is off");
+        Ok(())
+    }
+
+    pub fn save_replay(&self) -> Result<(), String> {
+        let (r, s) = {
+            let mut g = self.m.lock().unwrap();
+            self.reap_locked(&mut g);
+            (g.replay.clone(), g.settings.clone())
+        };
+        let Some(r) = r else {
+            self.notify("err", "Instant Replay is off - turn it on first");
+            return Err("Instant Replay is off".into());
+        };
+        let mut segs: Vec<(String, SystemTime)> = vec![];
+        for e in fs::read_dir(&self.seg_dir).map_err(|e| e.to_string())?.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if !n.starts_with("seg") || !n.ends_with(".ts") {
+                continue;
+            }
+            if let Ok(m) = e.metadata() {
+                if m.is_file() && m.len() > 0 {
+                    segs.push((n, m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
+                }
+            }
+        }
+        if segs.is_empty() {
+            let mut why = "Nothing buffered yet".to_string();
+            let mut detail = "nothing buffered yet".to_string();
+            if r.started.elapsed() < Duration::from_secs(15) {
+                why = "Instant Replay only just started - try again in a few seconds".into();
+            } else {
+                let t = tail_log(&r.p.log);
+                if !t.is_empty() {
+                    detail += &format!(": {}", t);
+                }
+            }
+            self.notify("err", &why);
+            return Err(detail);
+        }
+        segs.sort_by_key(|x| x.1);
+        let need = ((s.replay_seconds + SEG_SECONDS - 1) / SEG_SECONDS + 1) as usize;
+        if segs.len() > need {
+            segs.drain(..segs.len() - need);
+        }
+        let snap = self.data_dir.join(format!("snap_{}_{}", std::process::id(), local_fmt(SystemTime::now(), "%H%M%S")));
+        fs::create_dir_all(&snap).map_err(|e| e.to_string())?;
+        let _guard = RmDir(snap.clone());
+        let mut lines = vec![];
+        for (n, _) in &segs {
+            let dst = snap.join(n);
+            if fs::copy(self.seg_dir.join(n), &dst).is_ok() {
+                lines.push(format!("file '{}'", dst.to_string_lossy().replace('\'', "'\\''")));
+            }
+        }
+        if lines.is_empty() {
+            return Err("could not read the buffer".into());
+        }
+        let list = snap.join("list.txt");
+        fs::write(&list, lines.join("\n") + "\n").map_err(|e| e.to_string())?;
+        let dir = self.out_dir(&s)?;
+        let out = dir.join(format!("{}.mp4", local_fmt(SystemTime::now(), "Replay_%Y-%m-%d_%H-%M-%S"))).to_string_lossy().to_string();
+        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", &list.to_string_lossy(), "-c", "copy"]);
+        if s.codec == "hevc" {
+            args.extend(sv(&["-tag:v", "hvc1"]));
+        }
+        args.extend(sv(&["-movflags", "+faststart", &out]));
+        let (msg, ok) = self.run_ff(Duration::from_secs(120), &args);
+        if !ok {
+            self.set_err(&format!("save replay: {}", msg.trim()));
+            self.notify("err", "Could not save the replay");
+            return Err(msg.trim().to_string());
+        }
+        let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.notify("ok", &format!("Saved a {} replay of this monitor to \"{}\"", spoken_duration(s.replay_seconds), folder));
+        Ok(())
+    }
+
+    pub fn screenshot(&self) -> Result<(), String> {
+        let s = self.snapshot()?;
+        let dir = self.out_dir(&s)?;
+        let out = dir.join(format!("{}.png", local_fmt(SystemTime::now(), "Screenshot_%Y-%m-%d_%H-%M-%S"))).to_string_lossy().to_string();
+        let (msg, ok) = self.grab_screenshot(&s, &out);
+        if !ok {
+            self.set_err(&format!("screenshot: {}", msg.trim()));
+            self.notify("err", "Screenshot failed");
+            return Err(msg.trim().to_string());
+        }
+        let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.notify("ok", &format!("Saved a screenshot to \"{}\"", folder));
+        Ok(())
+    }
+
+    pub fn stop_all(&self) {
+        let _ = self.stop_record();
+        let _ = self.stop_replay();
+        let d = self.m.lock().unwrap().replay_stop.clone();
+        if let Some(d) = d {
+            let g = d.0.lock().unwrap();
+            let _ = d.1.wait_timeout_while(g, Duration::from_secs(5), |x| !*x);
+        }
+    }
+
+    pub fn install_ffmpeg(&self) {
+        {
+            let mut g = self.m.lock().unwrap();
+            if g.installing {
+                return;
+            }
+            g.installing = true;
+            g.last_err.clear();
+        }
+        std::thread::spawn(|| {
+            let a = app();
+            let res = install_ffmpeg();
+            let p = find_ffmpeg();
+            {
+                let mut g = a.m.lock().unwrap();
+                g.installing = false;
+                if !p.is_empty() {
+                    g.ffmpeg = p.clone();
+                } else {
+                    let mut msg = "ffmpeg could not be installed automatically".to_string();
+                    if let Err(e) = res {
+                        msg += &format!(": {}", e);
+                    }
+                    g.last_err = msg;
+                }
+            }
+            if !p.is_empty() {
+                a.check_ffmpeg();
+                a.notify("ok", "ffmpeg installed");
+            }
+        });
+    }
+
+    pub fn audio_devices(&self, refresh: bool) -> Vec<String> {
+        {
+            let g = self.m.lock().unwrap();
+            if !refresh {
+                if let Some(c) = &g.audio_cache {
+                    if g.audio_at.elapsed() < Duration::from_secs(300) {
+                        return c.clone();
+                    }
+                }
+            }
+        }
+        let list = if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
+        let mut g = self.m.lock().unwrap();
+        g.audio_cache = Some(list.clone());
+        g.audio_at = Instant::now();
+        list
+    }
+
+    // ------------------------------------------------------------ gallery
+
+    pub fn recent(&self) -> Vec<RecentItem> {
+        let root = PathBuf::from(self.m.lock().unwrap().settings.output_dir.clone());
+        let mut files: Vec<(RecentItem, SystemTime)> = vec![];
+        let mut visit = |dir: &Path, folder: &str| {
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let Ok(ft) = e.file_type() else { continue };
+                if !ft.is_file() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                let lower = name.to_lowercase();
+                let kind = if lower.ends_with(".mp4") {
+                    if name.starts_with("Replay_") { "replay" } else { "video" }
+                } else if lower.ends_with(".png") {
+                    "image"
+                } else {
+                    continue;
+                };
+                let Ok(m) = e.metadata() else { continue };
+                let mod_t = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                let path = if folder.is_empty() { name.clone() } else { format!("{}/{}", folder, name) };
+                files.push((RecentItem {
+                    name, path, folder: folder.to_string(), kind: kind.into(),
+                    size_mb: ((m.len() as f64 / 1048576.0 * 10.0 + 0.5) as i64) as f64 / 10.0,
+                    when: local_fmt(mod_t, "%-d %b %H:%M"),
+                }, mod_t));
+            }
+        };
+        visit(&root, "");
+        for e in fs::read_dir(&root).into_iter().flatten().flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                let n = e.file_name().to_string_lossy().to_string();
+                visit(&e.path(), &n);
+            }
+        }
+        files.sort_by(|a, b| b.1.cmp(&a.1));
+        files.into_iter().take(80).map(|x| x.0).collect()
+    }
+
+    fn within_root(&self, rel: &str) -> Option<PathBuf> {
+        let root = PathBuf::from(self.m.lock().unwrap().settings.output_dir.clone());
+        let mut full = root.clone();
+        for part in rel.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => return None,
+                p => full.push(p),
+            }
+        }
+        if full == root || !full.starts_with(&root) {
+            return None;
+        }
+        Some(full)
+    }
+
+    pub fn media_path(&self, rel: &str) -> Option<PathBuf> {
+        let full = self.within_root(rel)?;
+        let ext = full.extension()?.to_string_lossy().to_lowercase();
+        if ext == "mp4" || ext == "png" { Some(full) } else { None }
+    }
+
+    pub fn clip_path(&self, rel: &str) -> Option<PathBuf> {
+        let full = self.within_root(rel)?;
+        let ok = full.extension().map(|e| e.to_string_lossy().eq_ignore_ascii_case("mp4")).unwrap_or(false) && full.is_file();
+        if ok { Some(full) } else { None }
+    }
+
+    pub fn open_in_root(&self, rel: &str) -> Option<PathBuf> {
+        let full = self.within_root(rel)?;
+        if full.is_file() { Some(full) } else { None }
+    }
+
+    pub fn delete_clips(&self, paths: &[String]) -> (usize, Vec<String>) {
+        let root = PathBuf::from(self.m.lock().unwrap().settings.output_dir.clone());
+        let mut done = 0;
+        let mut failed = vec![];
+        for rel in paths {
+            let Some(full) = self.media_path(rel) else {
+                failed.push(rel.clone());
+                continue;
+            };
+            match fs::remove_file(&full) {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    failed.push(rel.clone());
+                    continue;
+                }
+            }
+            done += 1;
+            if let Some(dir) = full.parent() {
+                if dir != root {
+                    let _ = fs::remove_dir(dir); // only succeeds when empty
+                }
+            }
+        }
+        (done, failed)
+    }
+
+    pub fn clip_duration(&self, full: &Path) -> Result<f64, String> {
+        if self.ffmpeg().is_empty() {
+            return Err("ffmpeg is not installed".into());
+        }
+        let (out, _) = self.run_ff(Duration::from_secs(30), &sv(&["-hide_banner", "-i", &full.to_string_lossy()]));
+        clip::parse_duration(&out).ok_or_else(|| "could not read the clip length".to_string())
+    }
+
+    pub fn trim_clip(&self, req: &TrimReq) -> Result<String, String> {
+        let full = self.clip_path(&req.path).ok_or("that clip could not be found")?;
+        let dur = self.clip_duration(&full)?;
+        let (start, end) = clip::validate_trim(req.start, req.end, dur)?;
+        let _g = self.trim_mu.lock().unwrap();
+        let s = self.m.lock().unwrap().settings.clone();
+        let mut venc = vec![];
+        if req.precise {
+            let mut ts = s.clone();
+            if ts.encoder == "vaapi" {
+                ts.encoder = "cpu".into(); // hardware frames need extra setup, software is fine for a trim
+            }
+            let (mut kind, mut name) = self.resolve_encoder(&ts)?;
+            if kind == "vaapi" {
+                ts.encoder = "cpu".into();
+                (kind, name) = self.resolve_encoder(&ts)?;
+            }
+            venc = enc_args(&kind, &name, &ts, true);
+        }
+        let full_s = full.to_string_lossy().to_string();
+        let final_s = if req.replace { full_s.clone() } else { clip::trim_name(&full_s, &|p| Path::new(p).is_file()) };
+        let stem = final_s.strip_suffix(".mp4").or_else(|| final_s.strip_suffix(".MP4")).unwrap_or(&final_s).to_string();
+        let tmp = format!("{}.part.mp4", stem);
+        let _rm = RmFile(tmp.clone());
+        let (msg, ok) = self.run_ff(Duration::from_secs(1800), &clip::trim_args(&full_s, &tmp, start, end, req.precise, &venc));
+        if !ok {
+            return Err(format!("trim failed: {}", msg.trim()));
+        }
+        if fs::metadata(&tmp).map(|m| m.len() == 0).unwrap_or(true) {
+            return Err("trim produced an empty file".into());
+        }
+        fs::rename(&tmp, &final_s).map_err(|e| format!("could not save the trimmed clip (is it open in another program?): {}", e))?;
+        let rel = Path::new(&final_s).strip_prefix(&s.output_dir).map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| win_base(&final_s).to_string());
+        self.notify("ok", &format!("Trimmed clip saved: {}", rel));
+        Ok(rel)
+    }
+
+    // ------------------------------------------------------------ window
+
+    pub fn show_ui(&self) {
+        {
+            let mut g = self.m.lock().unwrap();
+            if g.ui {
+                return;
+            }
+            g.ui = true;
+            g.ui_started = Instant::now();
+        }
+        ui_open(&format!("http://{}/", LISTEN), 1280, 840, || app().on_ui_closed());
+    }
+
+    pub fn on_ui_closed(&self) {
+        self.reapply_hotkeys();
+        let (hiding, lived, idle) = {
+            let mut g = self.m.lock().unwrap();
+            let hiding = g.hiding;
+            g.hiding = false;
+            g.ui = false;
+            (hiding, g.ui_started.elapsed(), g.replay.is_none() && g.record.is_none())
+        };
+        if !hiding && lived > Duration::from_secs(2) && idle {
+            tray_remove();
+            std::process::exit(0);
+        }
+    }
+
+    pub fn hide_ui(&self) {
+        let open = {
+            let mut g = self.m.lock().unwrap();
+            if g.ui {
+                g.hiding = true;
+            }
+            g.ui
+        };
+        if open {
+            ui_send("close");
+        }
+    }
+
+    pub fn ui_open_now(&self) -> bool {
+        self.m.lock().unwrap().ui
+    }
+
+    pub fn toggle_ui(&self) {
+        if self.ui_open_now() { self.hide_ui() } else { self.show_ui() }
+    }
+
+    pub fn minimize(&self) {
+        // With a tray icon the window simply goes to the tray (the app keeps running there).
+        if tray_available() {
+            self.hide_ui();
+            return;
+        }
+        let busy = {
+            let g = self.m.lock().unwrap();
+            g.replay.is_some() || g.record.is_some()
+        };
+        if !busy {
+            ui_send("min");
+            return;
+        }
+        self.hide_ui();
+        show_indicator("Still running in the background - press your show/hide key to open EvilDuckClip", "ok");
+    }
+
+    /// Opens the window, or brings it to the front when it is already open.
+    pub fn raise_ui(&self) {
+        if self.ui_open_now() {
+            ui_send("show");
+        } else {
+            self.show_ui();
+        }
+    }
+
+    pub fn replay_running(&self) -> bool {
+        self.m.lock().unwrap().replay.is_some()
+    }
+
+    pub fn record_running(&self) -> bool {
+        self.m.lock().unwrap().record.is_some()
+    }
+
+    /// Tray menu: 1 open, 2 replay on/off, 3 save replay, 4 screenshot, 5 record start/stop, 6 quit.
+    pub fn tray_action(&self, id: u32) {
+        std::thread::spawn(move || {
+            let a = app();
+            let r = match id {
+                1 => {
+                    a.raise_ui();
+                    Ok(())
+                }
+                2 => {
+                    if a.replay_running() { a.stop_replay() } else { a.start_replay() }
+                }
+                3 => a.save_replay(),
+                4 => a.screenshot(),
+                5 => {
+                    if a.record_running() { a.stop_record() } else { a.start_record() }
+                }
+                6 => {
+                    a.stop_all();
+                    tray_remove();
+                    std::thread::sleep(Duration::from_millis(200));
+                    std::process::exit(0);
+                }
+                _ => Ok(()),
+            };
+            if let Err(e) = r {
+                a.hk_fail(&e);
+            }
+        });
+    }
+
+    pub fn window_action(&self, action: &str, edge: &str) {
+        match action {
+            "min" => self.minimize(),
+            "max" => ui_send("max"),
+            "close" => ui_send("close"),
+            "drag" => ui_send("drag"),
+            "resize" => ui_resize(edge),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ hotkeys
+
+    pub fn reapply_hotkeys(&self) {
+        let (mode, custom) = {
+            let g = self.m.lock().unwrap();
+            (g.settings.hotkeys.clone(), g.settings.hotkey_custom.clone())
+        };
+        let r = crate::keys::set_mode(&mode, &custom);
+        let mut g = self.m.lock().unwrap();
+        g.hotkey_bad = r.bad;
+        g.hotkey_labs = r.labels;
+    }
+
+    fn hk_fail(&self, e: &str) {
+        self.set_err(e);
+        self.notify("err", e);
+        self.show_ui(); // the window is usually hidden when a hotkey is pressed, so bring up the message
+    }
+
+    pub fn on_hotkey(&self, id: usize) {
+        let name = match id {
+            HK_OVERLAY => "show/hide",
+            HK_RECORD => "record",
+            HK_SAVE => "save replay",
+            HK_SHOT => "screenshot",
+            HK_REPLAY => "replay on/off",
+            _ => return,
+        };
+        {
+            let mut g = self.m.lock().unwrap();
+            g.hk_last = name.into();
+            g.hk_last_at = Some(Instant::now());
+        }
+        match id {
+            HK_OVERLAY => self.toggle_ui(),
+            HK_RECORD => {
+                let rec = self.m.lock().unwrap().record.is_some();
+                std::thread::spawn(move || {
+                    let a = app();
+                    if rec {
+                        let _ = a.stop_record();
+                    } else if let Err(e) = a.start_record() {
+                        a.hk_fail(&e);
+                    }
+                });
+            }
+            HK_SAVE => {
+                std::thread::spawn(|| {
+                    if let Err(e) = app().save_replay() {
+                        app().hk_fail(&e);
+                    }
+                });
+            }
+            HK_SHOT => {
+                std::thread::spawn(|| {
+                    if let Err(e) = app().screenshot() {
+                        app().hk_fail(&e);
+                    }
+                });
+            }
+            HK_REPLAY => {
+                std::thread::spawn(|| {
+                    let a = app();
+                    let on = a.m.lock().unwrap().replay.is_some();
+                    let r = if on { a.stop_replay() } else { a.start_replay() };
+                    if let Err(e) = r {
+                        a.hk_fail(&e);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct TrimReq {
+    pub path: String,
+    pub start: f64,
+    pub end: f64,
+    pub precise: bool,
+    pub replace: bool,
+}
+
+struct RmDir(PathBuf);
+impl Drop for RmDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct RmFile(String);
+impl Drop for RmFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn sv(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+fn with_note(msg: &str, note: &str) -> String {
+    if note.is_empty() { msg.to_string() } else { format!("{} ({})", msg, note) }
+}
+
+fn even(n: i32) -> i32 {
+    (n & !1).max(2)
+}
+
+pub fn tail_log(path: &str) -> String {
+    let Ok(b) = fs::read(path) else { return String::new() };
+    let s = String::from_utf8_lossy(&b).trim().to_string();
+    if s.len() > 700 {
+        let mut i = s.len() - 700;
+        while !s.is_char_boundary(i) {
+            i += 1;
+        }
+        return s[i..].to_string();
+    }
+    s
+}

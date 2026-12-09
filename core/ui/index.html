@@ -1,0 +1,1003 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>EvilDuckClip</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{color-scheme:dark;
+  --bg:#0a0707; --panel:rgba(26,17,17,.88); --panel2:#241616; --line:#3a2323; --line2:#552d2d;
+  --text:#f7eeee; --dim:#a68e8e; --accent:#e8242c; --accent2:#ff5148; --accentDeep:#8f0f16;
+  --red:#ff2e3e; --amber:#f0b429; --radius:14px;
+}
+*{box-sizing:border-box}
+html{height:100%;margin:0;background:rgba(0,0,0,.004)}
+body{height:100%;margin:0;border-radius:14px;overflow:hidden}
+body.maxed{border-radius:0}
+body::after{border-radius:14px}
+body{
+  font-family:"Segoe UI Variable","Segoe UI",system-ui,-apple-system,sans-serif;
+  color:var(--text); font-size:14px; overflow:hidden; user-select:none;
+  background:
+    radial-gradient(900px 520px at 12% -8%, rgba(232,36,44,.20), transparent 60%),
+    radial-gradient(800px 600px at 105% 110%, rgba(255,120,20,.16), transparent 60%),
+    linear-gradient(180deg,#120a0a,#070505);
+}
+body::before{ /* faint scan grid like a game overlay */
+  content:"";position:fixed;inset:0;pointer-events:none;opacity:.35;
+  background-image:linear-gradient(rgba(255,255,255,.025) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.025) 1px,transparent 1px);
+  background-size:48px 48px;
+  mask-image:radial-gradient(ellipse at 30% 20%,#000 0,transparent 75%);
+}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+button:disabled{cursor:default;opacity:.45}
+kbd{font:600 11px/1 "Segoe UI",sans-serif;padding:3px 6px;border-radius:5px;border:1px solid var(--line2);background:rgba(255,255,255,.05);color:var(--dim);letter-spacing:.02em}
+svg{display:block}
+
+.app{height:100%;display:flex;flex-direction:column;padding:0 28px 18px}
+
+/* ---------- header ---------- */
+header{display:flex;align-items:center;gap:20px;height:72px;flex:none;border-bottom:1px solid var(--line);position:relative}
+header::after{content:"";position:absolute;left:0;bottom:-1px;width:220px;height:2px;background:linear-gradient(90deg,var(--accent),transparent)}
+.brand{display:flex;align-items:center;gap:14px}
+.mark{width:76px;height:48px;border-radius:11px;overflow:hidden;box-shadow:0 6px 22px rgba(232,36,44,.5);border:1px solid rgba(255,255,255,.14);flex:none;background:#2a0d0a}
+.mark img{width:100%;height:100%;display:block;object-fit:cover;object-position:center;pointer-events:none}
+.brand b{display:block;font-size:15px;letter-spacing:.14em;font-weight:700}
+.brand span{display:block;font-size:12px;color:var(--dim);margin-top:2px}
+.chips{display:flex;gap:10px;margin-left:12px}
+.chip{display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;font-size:11.5px;font-weight:700;letter-spacing:.08em;border:1px solid var(--line2);background:rgba(255,255,255,.03)}
+.chip.rec{color:#ff8b97;border-color:rgba(238,59,77,.5);background:rgba(238,59,77,.1)}
+.chip.rec i{font-style:normal;font-variant-numeric:tabular-nums;color:var(--text)}
+.chip.rec::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red)}
+.chip.on{color:var(--accent2);border-color:rgba(232,36,44,.5);background:rgba(232,36,44,.09)}
+.chip.on::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+@keyframes pulse{50%{opacity:.25}}
+.head-right{margin-left:auto;display:flex;align-items:center;gap:14px;color:var(--dim);font-size:12px;padding-right:138px}
+header{cursor:default}
+/* the system title bar is gone: our own window buttons, drag area and resize edges */
+.wc{position:fixed;top:0;right:0;display:flex;z-index:60}
+.wc button{width:46px;height:34px;display:grid;place-items:center;color:var(--dim);transition:background .12s,color .12s}
+.wc button:hover{background:rgba(255,255,255,.09);color:var(--text)}
+.wc #wClose:hover{background:#e81123;color:#fff}
+.grip{position:fixed;z-index:70}
+.grip.n{top:0;left:10px;right:150px;height:4px;cursor:ns-resize}.grip.s{bottom:0;left:10px;right:10px;height:5px;cursor:ns-resize}
+.grip.w{left:0;top:10px;bottom:10px;width:5px;cursor:ew-resize}.grip.e{right:0;top:36px;bottom:10px;width:5px;cursor:ew-resize}
+.grip.nw{left:0;top:0;width:10px;height:10px;cursor:nwse-resize}.grip.ne{right:0;top:0;width:6px;height:6px;cursor:nesw-resize}
+.grip.sw{left:0;bottom:0;width:10px;height:10px;cursor:nesw-resize}.grip.se{right:0;bottom:0;width:10px;height:10px;cursor:nwse-resize}
+body.maxed .grip{display:none}
+body::after{content:"";position:fixed;inset:0;border:1px solid var(--line2);border-radius:14px;pointer-events:none;z-index:80}
+body.maxed::after{display:none}
+.icon-btn{width:36px;height:36px;border-radius:10px;display:grid;place-items:center;border:1px solid var(--line);color:var(--dim)}
+.icon-btn:hover{color:var(--text);border-color:var(--line2);background:rgba(255,255,255,.05)}
+
+/* ---------- banners ---------- */
+.banner{margin-top:14px;padding:12px 16px;border-radius:12px;display:flex;align-items:center;gap:14px;border:1px solid var(--line2);background:rgba(240,180,41,.08);border-color:rgba(240,180,41,.45);flex:none}
+.banner.err{background:rgba(238,59,77,.08);border-color:rgba(238,59,77,.5)}
+.banner p{margin:0;flex:1;line-height:1.45}
+.banner pre{margin:6px 0 0;max-height:70px;overflow:auto;font:11px/1.4 Consolas,monospace;color:var(--dim);white-space:pre-wrap;user-select:text}
+.banner[hidden]{display:none}
+
+/* ---------- layout ---------- */
+main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 372px;gap:22px;margin-top:20px}
+.left{display:flex;flex-direction:column;gap:20px;min-height:0}
+.tiles{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:20px 20px 18px;display:flex;flex-direction:column;gap:14px;position:relative;overflow:hidden;transition:border-color .2s, box-shadow .2s}
+.tile::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--line2);transition:background .2s}
+.tile.active{border-color:rgba(232,36,44,.55);box-shadow:0 0 0 1px rgba(232,36,44,.12),0 12px 40px rgba(232,36,44,.10)}
+.tile.active::before{background:var(--accent)}
+.tile.recording{border-color:rgba(255,46,62,.85)}
+@keyframes recglow{0%,100%{border-color:rgba(255,46,62,.5)}50%{border-color:rgba(255,255,255,.7)}}
+.tile.recording::before{background:var(--red)}
+.tile-top{display:flex;align-items:center;justify-content:space-between}
+.ring{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;border:2px solid var(--line2);color:var(--dim);background:rgba(255,255,255,.02);transition:.2s}
+.tile.active .ring{border-color:var(--accent);color:var(--accent2);background:rgba(232,36,44,.1)}
+.tile.recording .ring{border-color:var(--red);color:#ff8b97;background:rgba(238,59,77,.1)}
+.tile h3{margin:0;font-size:15px;letter-spacing:.1em;font-weight:700;text-transform:uppercase}
+.tile .sub{color:var(--dim);font-size:12.5px;line-height:1.45;min-height:36px}
+.bar{height:5px;border-radius:3px;background:rgba(255,255,255,.07);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accentDeep),var(--accent2));transition:width .5s}
+.big{font:300 30px/1 "Segoe UI Light","Segoe UI",sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.02em}
+
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;height:42px;padding:0 14px;border-radius:10px;font-weight:700;font-size:12px;letter-spacing:.07em;white-space:nowrap;text-transform:uppercase;transition:border-color .15s}
+.btn.primary{background:linear-gradient(180deg,var(--accent2),var(--accent));color:#fff;box-shadow:0 6px 20px rgba(232,36,44,.28)}
+.btn.primary:hover:not(:disabled){filter:brightness(1.08);transform:translateY(-1px)}
+.btn.danger{background:#fff;color:#b3121a;box-shadow:0 6px 20px rgba(255,255,255,.18)}
+.btn.danger kbd{background:rgba(179,18,26,.1);border-color:rgba(179,18,26,.3);color:#b3121a}
+.btn.ghost{border:1px solid var(--line2);color:var(--text);background:rgba(255,255,255,.03)}
+.btn.ghost:hover:not(:disabled){background:rgba(255,255,255,.08)}
+.btn.kb{justify-content:space-between}
+.btn .l{display:flex;align-items:center;gap:8px}
+.btn kbd{background:rgba(0,0,0,.18);border-color:rgba(0,0,0,.25);color:inherit;opacity:.8}
+.btn.ghost kbd{background:rgba(255,255,255,.05);border-color:var(--line2);color:var(--dim);opacity:1}
+
+/* switch */
+.switch{width:46px;height:26px;border-radius:13px;background:#3a2424;border:1px solid var(--line2);position:relative;transition:.2s;flex:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:#dcc9c9;transition:.2s}
+.switch.on{background:var(--accent);border-color:var(--accent)}
+.switch.on::after{left:22px;background:#fff}
+
+/* gallery */
+.gallery{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;flex:1;min-height:0;display:flex;flex-direction:column}
+.sec-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.sec-head h4{margin:0;font-size:12px;letter-spacing:.16em;color:var(--dim);font-weight:700;text-transform:uppercase}
+.sec-head button{font-size:12px;color:var(--accent2);font-weight:600}
+.sec-head button:hover{text-decoration:underline}
+.items{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;overflow:auto;padding-right:2px}
+.item{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:0;text-align:left;overflow:hidden;transition:.15s}
+.item:hover{border-color:var(--accent)}
+.thumb{height:78px;display:grid;place-items:center;background:linear-gradient(135deg,#2e1a18,#150b0a);color:var(--accent2);position:relative}
+.thumb.replay{color:#7fd6ff;background:linear-gradient(135deg,#17242c,#0d1418)}
+.thumb.image{color:#ffd166;background:linear-gradient(135deg,#2a2515,#14110a)}
+.thumb em{position:absolute;right:8px;bottom:6px;font:700 10px/1 "Segoe UI",sans-serif;letter-spacing:.1em;color:var(--dim);font-style:normal;text-transform:uppercase}
+.item div.meta{padding:9px 11px}
+.item b{display:block;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item span{display:block;font-size:11px;color:var(--dim);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item i.tag{position:absolute;left:8px;top:7px;max-width:calc(100% - 16px);padding:3px 7px;border-radius:5px;background:rgba(0,0,0,.55);color:#fff;font:600 10px/1 "Segoe UI",sans-serif;font-style:normal;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.target{font-size:12px;color:var(--dim);margin-left:14px;text-transform:none;letter-spacing:0;font-weight:500}
+.target b{color:var(--text)}
+.empty{color:var(--dim);font-size:13px;padding:18px 4px;grid-column:1/-1}
+
+/* settings */
+.settings{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:2px 20px 12px;overflow:auto;min-height:0}
+.group{padding:13px 0 2px;border-bottom:1px solid var(--line)}
+.group:last-child{border-bottom:0}
+.group h5{margin:0 0 9px;font-size:11.5px;letter-spacing:.18em;color:var(--accent2);text-transform:uppercase;font-weight:700}
+.row{margin-bottom:11px}
+.row label,.lbl{display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;color:var(--dim);margin-bottom:5px}
+.row label output{color:var(--text);font-weight:600}
+.seg{display:flex;background:#160d0d;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
+.seg button{white-space:nowrap;flex:1;height:28px;border-radius:7px;font-size:12.5px;color:var(--dim);font-weight:600;transition:.15s}
+.seg button:hover:not(:disabled){color:var(--text)}
+.seg button.on{background:var(--accent);color:#fff}
+.seg button:disabled{opacity:.3;text-decoration:line-through}
+select,input[type=text]{-webkit-appearance:none;appearance:none;width:100%;height:34px;border-radius:9px;background-color:#160d0d;border:1px solid var(--line);color:var(--text);padding:0 10px;font:inherit;font-size:13px;outline:none;user-select:text}
+select:focus,input[type=text]:focus{border-color:var(--accent)}
+select{background-image:linear-gradient(45deg,transparent 50%,#a89 50%),linear-gradient(135deg,#a89 50%,transparent 50%);background-position:calc(100% - 17px) 14px,calc(100% - 12px) 14px;background-size:5px 5px;background-repeat:no-repeat;padding-right:28px}
+select option{background:#160d0d;color:#f3e9e9}
+input[type=range]{width:100%;accent-color:var(--accent);color-scheme:dark;height:22px}
+.inline{display:flex;gap:8px}
+.inline .btn{height:36px;padding:0 12px;flex:none}
+.toggle-row{display:flex;align-items:center;justify-content:space-between;margin-bottom:11px;font-size:13px}
+.toggle-row small{display:block;color:var(--dim);font-size:11.5px;margin-top:2px}
+
+/* custom hotkeys */
+.hk{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 8px;font-size:12.5px;color:var(--dim)}
+.hk button{min-width:158px;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--line2);background:#160d0d;color:var(--text);font:600 12px "Segoe UI",sans-serif;letter-spacing:.02em}
+.hk button:hover{border-color:var(--accent)}
+.hk button.cap{border-color:var(--accent);color:var(--accent2);animation:pulse 1s infinite}
+.hk button.off{color:var(--dim);font-weight:500}
+.hknote{font-size:11.5px;color:var(--dim);margin:2px 0 12px;line-height:1.4}
+/* smaller windows */
+.item.sel{border-color:var(--accent2);box-shadow:0 0 0 2px var(--accent2)}
+.item .ck{position:absolute;right:8px;top:7px;width:20px;height:20px;border-radius:6px;border:2px solid rgba(255,255,255,.7);background:rgba(0,0,0,.45);display:none;place-items:center;color:#fff;font:700 13px/1 sans-serif}
+.selmode .item .ck{display:grid}
+.item.sel .ck{background:var(--accent);border-color:#fff}
+.item.sel .ck::after{content:"\2713"}
+.selbar{display:flex;gap:8px;align-items:center}
+.selbar button{font-size:12px;font-weight:600;color:var(--accent2)}
+.selbar button.del{background:var(--accent);color:#fff;padding:5px 12px;border-radius:7px}
+.selbar button.del:disabled{opacity:.4}
+.selbar .cnt{font-size:12px;color:var(--dim)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip2{display:inline-flex;align-items:center;gap:6px;padding:4px 6px 4px 10px;border-radius:999px;background:var(--panel2);border:1px solid var(--line2);font-size:12px}
+.chip2 button{width:18px;height:18px;border-radius:50%;color:var(--dim);line-height:1}
+.chip2 button:hover{color:#fff;background:var(--accent)}
+.hwline{font-size:11px;color:var(--dim);margin:-4px 0 10px;line-height:1.4}
+@media (max-width:1180px){
+  main{grid-template-columns:1fr 316px;gap:14px;margin-top:14px}
+  .tiles{gap:10px}.tile{padding:14px 14px 14px;gap:10px}
+  .tile h3{font-size:13px;letter-spacing:.06em}
+  .tile-top kbd,.tile .btn kbd{display:none}
+  .tile .sub{font-size:12px}
+  .items{grid-template-columns:repeat(3,1fr)}
+  .head-right kbd{display:none}
+}
+@media (max-width:940px){
+  main{grid-template-columns:1fr 288px}
+  .tile .ring,.tile .ring+*{min-width:0}
+  .items{grid-template-columns:repeat(2,1fr)}
+  .brand span,#encLine{display:none}
+  .tile h3{font-size:12px}
+}
+/* clip editor */
+.modal{position:fixed;inset:0;z-index:90;background:rgba(6,3,3,.78);display:grid;place-items:center;padding:34px 40px 24px}
+.modal .panel{width:min(980px,100%);max-height:100%;overflow:auto;background:#1b1111;border:1px solid var(--line2);border-radius:16px;padding:18px 20px 18px;position:relative;box-shadow:0 30px 90px rgba(0,0,0,.7)}
+.ed-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}
+.ed-head b{font-size:14px;letter-spacing:.02em;word-break:break-all}.ed-head span{display:block;font-size:12px;color:var(--dim);margin-top:3px}
+.ed-stage{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;max-height:46vh;margin:0 auto;display:grid;place-items:center}
+.ed-stage.fs{position:fixed;inset:0;z-index:95;max-height:none;aspect-ratio:auto;border-radius:0;width:100%;height:100%}
+.fsbar{position:absolute;left:0;right:0;bottom:0;padding:26px 18px 14px;display:flex;align-items:center;gap:12px;background:linear-gradient(transparent,rgba(0,0,0,.8));opacity:0;transition:opacity .2s;z-index:3}
+.ed-stage:hover .fsbar,.ed-stage.fs.show .fsbar{opacity:1}
+.fsbar button{width:34px;height:34px;border-radius:8px;display:grid;place-items:center;color:#fff;background:rgba(255,255,255,.12);flex:none}
+.fsbar button:hover{background:var(--accent)}
+.fsbar input[type=range]{flex:1;accent-color:var(--accent2)}
+.fsbar .tm2{font:12px Consolas,monospace;color:#fff;min-width:88px;text-align:right}
+.ed-stage.fs{cursor:default}.ed-stage.fs.idle{cursor:none}.ed-stage.fs.idle .fsbar{opacity:0}
+.ed-stage video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.ed-err{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:#ffb3b8;font-size:13px;line-height:1.5;background:rgba(10,4,4,.86)}
+.ed-ctrl{display:flex;align-items:center;gap:12px;margin:14px 0 6px}
+.ed-ctrl .tm{font:600 12px "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;color:var(--dim);min-width:48px}
+.tl{position:relative;flex:1;height:46px;cursor:pointer;touch-action:none}
+.tl .trk{position:absolute;left:0;right:0;top:17px;height:12px;border-radius:6px;background:#2a1a1a;border:1px solid var(--line2)}
+.tl .sel{position:absolute;top:17px;height:12px;background:linear-gradient(90deg,var(--accentDeep),var(--accent));border-radius:3px;opacity:.9}
+.tl .ph{position:absolute;top:10px;width:2px;height:26px;background:#fff;border-radius:1px;pointer-events:none;box-shadow:0 0 6px rgba(255,255,255,.7)}
+.tl .hd{position:absolute;top:6px;width:14px;height:34px;margin-left:-7px;border-radius:5px;background:#fff;border:2px solid var(--accent);cursor:ew-resize;box-shadow:0 2px 8px rgba(0,0,0,.6)}
+.tl .hd::after{content:"";position:absolute;left:4px;right:4px;top:10px;bottom:10px;border-left:2px solid var(--accent);border-right:2px solid var(--accent)}
+.ed-row{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-top:10px}
+.fld{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--dim)}
+.fld .inline input{width:104px;text-align:center;font-variant-numeric:tabular-nums}
+.mini{height:34px;padding:0 10px;border-radius:9px;border:1px solid var(--line2);background:rgba(255,255,255,.04);color:var(--text);font:600 11.5px "Segoe UI",sans-serif}
+.mini:hover{border-color:var(--accent)}
+.sum{margin-left:auto;font-size:13px;color:var(--text);align-self:center}.sum b{color:var(--accent2)}
+.ed-actions{display:flex;align-items:center;gap:10px;margin-top:14px}.ed-actions .grow{flex:1}
+.ed-msg{margin-top:10px;font-size:12.5px;color:#ffb3b8;line-height:1.45;white-space:pre-wrap;user-select:text}
+.ed-busy{position:absolute;inset:0;border-radius:16px;background:rgba(14,6,6,.82);display:flex;align-items:center;justify-content:center;gap:14px;font-weight:600;z-index:3}
+.spin{width:22px;height:22px;border-radius:50%;border:3px solid var(--line2);border-top-color:var(--accent2);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.cf{width:min(440px,100%)}.cf p{margin:6px 0 18px;line-height:1.5;font-size:14px}.cf .row2{display:flex;justify-content:flex-end;gap:10px}
+/* footer */
+footer{flex:none;display:flex;align-items:center;gap:18px;margin-top:14px;font-size:12px;color:var(--dim)}
+footer .grow{flex:1}
+footer .keys{display:flex;gap:16px;align-items:center}
+footer .keys span{display:flex;gap:6px;align-items:center}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;margin-right:6px}
+.dot.warn{background:var(--amber)}
+
+/* toast */
+#toast{position:fixed;top:18px;left:50%;transform:translate(-50%,-220%);opacity:0;pointer-events:none;transition:transform .35s cubic-bezier(.2,.9,.3,1.2);z-index:9;min-width:300px;max-width:560px;padding:14px 20px 14px 18px;border-radius:12px;background:rgba(24,13,13,.96);border:1px solid var(--line2);display:flex;align-items:center;gap:12px;font-weight:600;box-shadow:0 18px 50px rgba(0,0,0,.6)}
+#toast.show{transform:translate(-50%,0);opacity:1}
+#toast::before{content:"";width:4px;align-self:stretch;border-radius:2px;background:var(--accent)}
+#toast.err::before{background:var(--red)} #toast.rec::before{background:var(--red)} #toast.info::before{background:var(--dim)}
+
+::-webkit-scrollbar{width:8px;height:8px}::-webkit-scrollbar-thumb{background:#4a2a2a;border-radius:4px}::-webkit-scrollbar-track{background:transparent}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-replay" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M3 12a9 9 0 1 0 3-6.7M3 4v5h5"/><path fill="currentColor" d="M10 8.5v7l5.5-3.5z"/></symbol>
+    <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.5" fill="currentColor"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M4 8h3l1.5-2h7L17 8h3v11H4z"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M3 6h6l2 2h10v11H3z"/></symbol>
+    <symbol id="i-power" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path fill="currentColor" d="M10 9v6l5-3z"/></symbol>
+    <symbol id="i-img" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="1.6" fill="currentColor"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="m4 18 5-5 4 4 3-3 4 4"/></symbol>
+  </defs>
+</svg>
+
+<div id="toast"><span id="toastText"></span></div>
+
+<div class="wc">
+  <button id="wMin" title="Minimise"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1 6h10" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+  <button id="wMax" title="Maximise"><svg width="12" height="12" viewBox="0 0 12 12" id="wMaxIco"><rect x="1.5" y="1.5" width="9" height="9" stroke="currentColor" stroke-width="1.3" fill="none"/></svg></button>
+  <button id="wClose" title="Close"><svg width="12" height="12" viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9" stroke="currentColor" stroke-width="1.4" fill="none"/></svg></button>
+</div>
+<i class="grip n" data-e="n"></i><i class="grip s" data-e="s"></i><i class="grip w" data-e="w"></i><i class="grip e" data-e="e"></i>
+<i class="grip nw" data-e="nw"></i><i class="grip ne" data-e="ne"></i><i class="grip sw" data-e="sw"></i><i class="grip se" data-e="se"></i>
+
+<div id="confirm" class="modal" hidden style="z-index:120"><div class="panel cf"><b id="cfTitle">Are you sure?</b><p id="cfText"></p><div class="row2"><button class="btn ghost" id="cfNo">Cancel</button><button class="btn primary" id="cfYes">OK</button></div></div></div>
+
+<div id="editor" class="modal" hidden>
+  <div class="panel">
+    <div class="ed-head"><div><b id="edName"></b><span id="edFolder"></span></div><button class="icon-btn" id="edClose" title="Close (Esc)"><svg width="14" height="14" viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></button></div>
+    <div class="ed-stage"><video id="vid" preload="metadata" playsinline></video><div class="ed-err" id="edErr" hidden></div>
+      <div class="fsbar"><button id="fsPlay" title="Play / pause">&#9654;</button><input type="range" id="fsSeek" min="0" max="1000" value="0"><span class="tm2" id="fsTm">0:00</span><button id="fsBtn" title="Full screen (F)"><svg width="16" height="16" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button></div></div>
+    <div class="ed-ctrl">
+      <button class="icon-btn" id="edPlay" title="Play / pause (Space)"><svg width="16" height="16" viewBox="0 0 24 24" id="edPlayIco"><path fill="currentColor" d="M7 4.5v15l12-7.5z"/></svg></button>
+      <span class="tm" id="edNow">0:00.0</span>
+      <div class="tl" id="tl"><div class="trk"></div><div class="sel" id="tlSel"></div><div class="ph" id="tlPh"></div><div class="hd" id="hdS"></div><div class="hd" id="hdE"></div></div>
+      <span class="tm" id="edDur" style="text-align:right">0:00.0</span>
+    </div>
+    <div class="ed-row">
+      <div class="fld"><span>Start</span><div class="inline"><input type="text" id="inS" spellcheck="false"><button class="mini" id="setS" title="Set start to the current time ( [ )">Use now</button></div></div>
+      <div class="fld"><span>End</span><div class="inline"><input type="text" id="inE" spellcheck="false"><button class="mini" id="setE" title="Set end to the current time ( ] )">Use now</button></div></div>
+      <button class="btn ghost" id="edPlaySel" style="height:34px">Play selection</button>
+      <div class="sum" id="edSum"></div>
+    </div>
+    <div class="ed-row" style="align-items:center">
+      <div class="seg" id="segMode" style="min-width:380px"><button data-val="precise" class="on">Precise (re-encode)</button><button data-val="fast">Fast (no re-encode)</button></div>
+    </div>
+    <div class="hknote" id="modeNote" style="margin-top:8px"></div>
+    <div class="ed-msg" id="edMsg" hidden></div>
+    <div class="ed-actions">
+      <button class="btn ghost" id="edOpen">Open in player</button><span class="grow"></span>
+      <button class="btn ghost" id="edReplace">Replace original</button>
+      <button class="btn primary" id="edSave">Save as new clip</button>
+    </div>
+    <div class="ed-busy" id="edBusy" hidden><div class="spin"></div><span>Trimming...</span></div>
+  </div>
+</div>
+
+<div class="app">
+  <header id="hdr">
+    <div class="brand">
+      <div class="mark"><img src="/duck.png" alt=""></div>
+      <div><b>EVILDUCKCLIP</b><span id="encLine">Starting...</span></div>
+    </div>
+    <div class="chips">
+      <span class="chip rec" id="chipRec" hidden>REC <i id="recTime">00:00</i></span>
+      <span class="chip on" id="chipReplay" hidden>INSTANT REPLAY ON</span>
+    </div>
+    <div class="head-right">
+      <span id="hintOverlay"><kbd id="kbOverlay">Alt+Z</kbd>&nbsp; show / hide this overlay</span>
+      <button class="icon-btn" id="btnQuit" title="Quit EvilDuckClip and stop everything"><svg width="18" height="18"><use href="#i-power"/></svg></button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner" hidden>
+    <p id="bannerText"></p>
+    <button class="btn primary" id="bannerBtn" hidden></button>
+  </div>
+  <div class="banner err" id="errBox" hidden>
+    <div style="flex:1"><p id="errText"></p><pre id="errPre"></pre></div>
+    <button class="btn ghost" id="errBtn">Dismiss</button>
+  </div>
+
+  <main>
+    <section class="left">
+      <div class="tiles">
+        <article class="tile" id="tileReplay">
+          <div class="tile-top">
+            <div class="ring"><svg width="30" height="30"><use href="#i-replay"/></svg></div>
+            <div style="display:flex;align-items:center;gap:10px"><kbd id="kbReplay" title="Instant replay on / off">Alt+Shift+F10</kbd><div class="switch" id="swReplay" role="switch" aria-checked="false" tabindex="0"></div></div>
+          </div>
+          <div><h3>Instant Replay</h3></div>
+          <div class="sub" id="replaySub">Keeps the last minute so you can save it after the moment happens.</div>
+          <div class="bar"><i id="replayBar"></i></div>
+          <button class="btn primary kb" id="btnSaveReplay" disabled><span class="l"><svg width="18" height="18"><use href="#i-save"/></svg>Save replay</span><kbd id="kbSave">Alt+F10</kbd></button>
+        </article>
+
+        <article class="tile" id="tileRec">
+          <div class="tile-top">
+            <div class="ring"><svg width="30" height="30"><use href="#i-rec"/></svg></div>
+            <div class="big" id="bigTime">00:00</div>
+          </div>
+          <div><h3>Record</h3></div>
+          <div class="sub" id="recSub">Record your whole screen until you stop. Great for longer sessions.</div>
+          <div class="bar"><i style="width:0"></i></div>
+          <button class="btn primary kb" id="btnRec"><span class="l"><svg width="18" height="18" id="recIcon"><use href="#i-rec"/></svg><span id="recLabel">Start</span></span><kbd id="kbRec">Alt+F9</kbd></button>
+        </article>
+
+        <article class="tile" id="tileShot">
+          <div class="tile-top">
+            <div class="ring"><svg width="30" height="30"><use href="#i-cam"/></svg></div>
+          </div>
+          <div><h3>Screenshot</h3></div>
+          <div class="sub">Grab a lossless PNG of the selected display.</div>
+          <div class="bar"><i style="width:0"></i></div>
+          <button class="btn ghost kb" id="btnShot"><span class="l"><svg width="18" height="18"><use href="#i-cam"/></svg>Capture</span><kbd id="kbShot">Alt+F1</kbd></button>
+        </article>
+      </div>
+
+      <div class="gallery">
+        <div class="sec-head"><h4>Gallery<span class="target" id="targetLine"></span></h4><div class="selbar"><span class="cnt" id="selCnt" hidden></span><button id="btnSelAll" hidden>Select all</button><button class="del" id="btnDel" hidden disabled>Delete</button><button id="btnSel">Select</button><button id="btnFolder">Open folder</button></div></div>
+        <div class="items" id="items"></div>
+      </div>
+    </section>
+
+    <aside class="settings">
+      <div class="group">
+        <h5>Video</h5>
+        <div class="row"><label>Display</label><select id="selMonitor"></select></div>
+        <div class="row"><label>Capture</label><div class="seg" id="segCapture"></div></div>
+        <div class="hknote" id="capNote" style="margin:-4px 0 12px"></div>
+        <div class="row"><label>Quality</label><div class="seg" id="segQuality"></div></div>
+        <div class="row"><label>Frame rate</label><div class="seg" id="segFps"></div></div>
+        <div class="row"><label>Codec</label><div class="seg" id="segCodec"></div></div>
+        <div class="row"><label>Encoder</label><select id="selEncoder"></select></div>
+        <div class="hwline" id="hwLine"></div>
+      </div>
+      <div class="group">
+        <h5>Instant Replay</h5>
+        <div class="row"><label>Length <output id="lenOut">1 min</output></label>
+          <div class="seg" id="segLen"></div>
+          <div class="inline" style="margin-top:8px"><input type="text" id="txtLen" placeholder="Custom: 90, 1:30, 2m, 1h" spellcheck="false"><button class="btn ghost" id="btnLen">Set</button></div>
+          <div class="hknote" style="margin:6px 0 0">Any length from 10 seconds to 60 minutes. Long buffers take a lot of disk space.</div>
+        </div>
+      </div>
+      <div class="group">
+        <h5>Audio</h5>
+        <div class="row">
+          <label>Capture device</label>
+          <div class="inline"><select id="selAudio"></select><button class="btn ghost" id="btnAudioRefresh" title="Refresh devices">&#8635;</button></div>
+        </div>
+        <div class="lbl" style="margin-top:-6px"><span style="font-size:11.5px">Pick a "monitor" source to record desktop sound, or a microphone source to record your voice.</span></div>
+      </div>
+      <div class="group">
+        <h5>General</h5>
+        <div class="toggle-row"><div>Show mouse cursor</div><div class="switch" id="swCursor" role="switch" tabindex="0"></div></div>
+        <div class="toggle-row"><div>On-screen message<small>Shows "Saved ..." in the top right corner when you save a clip</small></div><div class="switch" id="swIndicator" role="switch" tabindex="0"></div></div>
+        <div class="toggle-row"><div>Sound cues</div><div class="switch" id="swSounds" role="switch" tabindex="0"></div></div>
+        <div class="toggle-row"><div>Folder per application<small>Clips are sorted into a folder named after the game or app in front</small></div><div class="switch" id="swFolders" role="switch" tabindex="0"></div></div>
+        <div class="row" id="rowApp"><label>Last app seen <output id="appExe"></output></label><input type="text" id="txtApp" spellcheck="false" placeholder="Folder name"></div>
+        <div class="row"><label>Hide these apps <output id="bkOut"></output></label>
+          <div class="inline"><input type="text" id="txtBlack" spellcheck="false" placeholder="App name, e.g. discord or Firefox"><button class="btn ghost" id="btnBlack">Add</button><button class="btn ghost" id="btnBlackCur" title="Add the app you last used">Add last app</button></div>
+          <div class="chips" id="blackChips"></div>
+          <div class="hknote" style="margin:6px 0 0">While one of these apps is the window in front, the video turns black so it never shows up in a clip. Takes effect the next time recording or Instant Replay starts.</div>
+        </div>
+        <div class="row"><label>Hotkeys</label><select id="selHotkeys"></select></div>
+        <div id="customKeys" hidden>
+          <div class="hk"><span>Show / hide overlay</span><button data-i="0"></button></div>
+          <div class="hk"><span>Start / stop recording</span><button data-i="1"></button></div>
+          <div class="hk"><span>Save instant replay</span><button data-i="2"></button></div>
+          <div class="hk"><span>Screenshot</span><button data-i="3"></button></div>
+          <div class="hk"><span>Instant replay on / off</span><button data-i="4"></button></div>
+          <div class="hknote">Click a box, then press any key or combination, with or without Ctrl, Alt, Shift or Super. Esc cancels, Backspace turns a hotkey off. A key with no Ctrl, Alt or Shift stops working in other programs while EvilDuckClip is open.</div>
+          <div class="hknote" id="cmdHint" hidden style="user-select:text"></div>
+          <div class="hknote" id="lastKey" style="margin-top:6px"></div>
+        </div>
+        <div class="row"><label>Save to</label><input type="text" id="txtDir" spellcheck="false"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer>
+    <span id="footEnc"><i class="dot warn"></i>Detecting encoders...</span>
+    <span class="grow"></span>
+    <span class="keys"><span><kbd id="fSave">Alt+F10</kbd> save replay</span><span><kbd id="fReplay">Alt+Shift+F10</kbd> replay on/off</span><span><kbd id="fRec">Alt+F9</kbd> record</span><span><kbd id="fShot">Alt+F1</kbd> screenshot</span></span>
+  </footer>
+</div>
+
+<script>
+const TOKEN = "__TOKEN__";
+const $ = s => document.querySelector(s);
+const LENS = [30, 60, 120, 300, 600];
+const LENLAB = {30:"30s",60:"1m",120:"2m",300:"5m",600:"10m"};
+const CAPTURE = [["screen","Whole display"],["game","Game only"]];
+const QUALITY = [["medium","Medium"],["high","High"],["very_high","Very high"],["ultra","Ultra"]];
+const FPS = [[30,"30"],[60,"60"],[120,"120"]];
+const CODEC = [["h264","H.264"],["hevc","HEVC"],["av1","AV1"]];
+const HOTKEYS = [["auto","Automatic"],["quak","Quak (Ctrl+Z show/hide, Alt+Shift+S save replay, others default)"],["shadowplay","ShadowPlay style (Alt+Z, F9, F10, F1)"],["ctrlshift","Ctrl+Shift+F8 to F12"],["custom","Custom..."]];
+const ENCODERS = [["auto","Automatic (best available)"],["nvenc","NVIDIA NVENC"],["vaapi","AMD / Intel (VAAPI)"],["cpu","CPU (software)"]];
+const CODEC_NAMES = {h264:["h264_nvenc","h264_vaapi","libx264"],hevc:["hevc_nvenc","hevc_vaapi","libx265"],av1:["av1_nvenc","av1_vaapi","libsvtav1"]};
+const ENC_PRETTY = {h264_nvenc:"NVIDIA NVENC H.264",hevc_nvenc:"NVIDIA NVENC HEVC",av1_nvenc:"NVIDIA NVENC AV1",
+  h264_vaapi:"VAAPI H.264",hevc_vaapi:"VAAPI HEVC",av1_vaapi:"VAAPI AV1",
+  libx264:"CPU x264",libx265:"CPU x265",libsvtav1:"CPU SVT-AV1"};
+
+let capIdx = -1, S = null, audioList = [], dirtyUntil = 0, lastToast = null, toastTimer = null, lastRecentKey = "";
+
+async function api(path, body){
+  const opt = body === undefined ? {} : {method:"POST", headers:{"X-GSR":"1","Content-Type":"application/json"}, body:JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  if(!r.ok) throw new Error(r.status);
+  return r.json();
+}
+const post = (p, b={}) => api(p, b).then(render).catch(()=>{});
+
+function fmtTime(s){const m=Math.floor(s/60),x=s%60;return String(m).padStart(2,"0")+":"+String(x).padStart(2,"0")}
+function fmtLen(s){ if(s<60) return s+" sec"; const m=Math.floor(s/60), r=s%60; return m+" min"+(r? " "+r+" s":""); }
+// "90", "1:30", "2m", "1.5 min", "1h" -> seconds (null if it is not a length)
+function parseLen(t){
+  t=(t||"").trim().toLowerCase(); if(!t) return null; let m;
+  if((m=/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/.exec(t))) return m[3]!==undefined ? (+m[1])*3600+(+m[2])*60+(+m[3]) : (+m[1])*60+(+m[2]);
+  if((m=/^(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)?$/.exec(t))){
+    const u=m[2]||"s"; return Math.round(parseFloat(m[1])*(u[0]==="h"?3600:(u[0]==="m"?60:1)));
+  }
+  return null;
+}
+function askConfirm(text, yes){
+  return new Promise(res=>{
+    $("#cfText").textContent = text; $("#cfYes").textContent = yes || "OK"; $("#confirm").hidden = false;
+    const done = v => { $("#confirm").hidden = true; $("#cfYes").onclick = $("#cfNo").onclick = null; res(v); };
+    $("#cfYes").onclick = () => done(true); $("#cfNo").onclick = () => done(false);
+  });
+}
+
+function buildSeg(el, items, key){
+  el.innerHTML = "";
+  items.forEach(([val,label])=>{
+    const b = document.createElement("button");
+    b.textContent = label; b.dataset.val = val;
+    b.onclick = () => change(key, typeof S.settings[key]==="number" ? Number(val) : val);
+    el.appendChild(b);
+  });
+}
+function buildSelect(el, items){
+  el.innerHTML = "";
+  items.forEach(([val,label])=>{const o=document.createElement("option");o.value=val;o.textContent=label;el.appendChild(o)});
+}
+
+function change(key, val){
+  if(!S) return;
+  S.settings[key] = val;
+  dirtyUntil = Date.now() + 1500;
+  renderSettings(S);
+  return api("/api/settings", S.settings).then(s=>{S=s; renderSettings(s)}).catch(()=>{});
+}
+
+function setSwitch(el, on){ el.classList.toggle("on", !!on); el.setAttribute("aria-checked", on ? "true":"false"); }
+
+function showToast(t){
+  const el = $("#toast");
+  $("#toastText").textContent = t.text;
+  el.className = "show " + (t.kind||"");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>{el.classList.remove("show")}, 3600);
+}
+
+function renderSettings(s){
+  const st = s.settings;
+  const avail = new Set(s.available || []);
+  const known = !s.detecting && avail.size > 0;
+  document.querySelectorAll("#segQuality button").forEach(b=>b.classList.toggle("on", b.dataset.val===st.quality));
+  document.querySelectorAll("#segFps button").forEach(b=>b.classList.toggle("on", Number(b.dataset.val)===st.fps));
+  document.querySelectorAll("#segCodec button").forEach(b=>{
+    b.classList.toggle("on", b.dataset.val===st.codec);
+    b.disabled = known && !CODEC_NAMES[b.dataset.val].some(n=>avail.has(n));
+  });
+  const mon = $("#selMonitor");
+  const mn = (s.monitorNames && s.monitorNames.length) ? s.monitorNames : Array.from({length:s.monitors},(_,i)=>"Display "+(i+1));
+  if(mon.options.length !== mn.length || [...mon.options].some((o,i)=>o.textContent!==mn[i])){
+    mon.innerHTML = ""; mn.forEach((n,i)=>{const o=document.createElement("option");o.value=i;o.textContent=n;mon.appendChild(o)});
+  }
+  mon.value = st.monitor;
+  const enc = $("#selEncoder");
+  const kinds = (s.encKinds && s.encKinds.length) ? s.encKinds : null;
+  const want2 = [["auto","Automatic (best available)"], ...(kinds ? kinds.map(k=>[k.kind,k.label]) : ENCODERS.slice(1))];
+  if(kinds && st.encoder !== "auto" && !kinds.some(k=>k.kind===st.encoder)) want2.push([st.encoder, st.encoder+" (not detected)"]);
+  if(enc.options.length !== want2.length || [...enc.options].some((o,i)=>o.value!==want2[i][0]||o.textContent!==want2[i][1])) buildSelect(enc, want2);
+  $("#hwLine").textContent = s.hardware ? "Detected: " + s.hardware : "";
+  const bl = st.blacklist || [];
+  const chips = $("#blackChips"), ck = JSON.stringify(bl);
+  if(chips.dataset.k !== ck){
+    chips.dataset.k = ck; chips.innerHTML = "";
+    bl.forEach(n=>{const c=document.createElement("span");c.className="chip2";const t=document.createElement("span");t.textContent=n;const x=document.createElement("button");x.textContent="\u00d7";x.title="Remove";x.onclick=()=>change("blacklist",(S.settings.blacklist||[]).filter(v=>v!==n));c.append(t,x);chips.appendChild(c)});
+  }
+  $("#bkOut").textContent = s.blackout ? "- hiding now" : "";
+  enc.value = st.encoder;
+  $("#selHotkeys").value = st.hotkeys || "auto";
+  $("#customKeys").hidden = st.hotkeys !== "custom";
+  document.querySelectorAll("#customKeys button").forEach(b=>{
+    const i = Number(b.dataset.i), v = (st.hotkeyCustom||[])[i] || "";
+    const cap = i === capIdx;
+    b.classList.toggle("cap", cap);
+    b.classList.toggle("off", !cap && !v);
+    b.textContent = cap ? "Press keys..." : (v || "Not set");
+  });
+  document.querySelectorAll("#segLen button").forEach(b=>b.classList.toggle("on", Number(b.dataset.val)===st.replaySeconds));
+  $("#lenOut").textContent = fmtLen(st.replaySeconds);
+  document.querySelectorAll("#segCapture button").forEach(b=>b.classList.toggle("on", b.dataset.val===(st.capture||"screen")));
+  const wl = !!(S && S.wayland);
+  const mrow = $("#selMonitor").closest(".row"); if(mrow) mrow.hidden = wl;
+  const lkEl = $("#lastKey");
+  if(lkEl) lkEl.textContent = s.lastKey ? "Last shortcut received: " + s.lastKey + " (" + s.lastKeyAgo + "s ago)" : "No shortcut press received yet. Press one of your keys to test that it reaches the app.";
+  const ch = $("#cmdHint");
+  if(ch){
+    const sc = (S && S.shortcuts) || "";
+    const ok = sc === "kde" || sc === "gnome" || sc === "portal";
+    ch.hidden = !wl;
+    if(wl){
+      const how = {kde:"Shortcuts are registered with KDE (you can change them in System Settings > Shortcuts > EvilDuckClip).", gnome:"Shortcuts were added to GNOME Settings > Keyboard > Custom Shortcuts.", portal:"Shortcuts are registered through your desktop. It may have asked you to confirm them."}[sc];
+      ch.textContent = (ok ? how : "Your desktop did not accept global shortcuts, so keys will not work yet. Add a custom shortcut in your system settings that runs the command below.") + "  Command: " + S.cmdHint + "   (replace save with replay, record, shot or overlay for the others).";
+    }
+  }
+  $("#capNote").textContent = wl ? (st.capture === "game" ? "Your desktop will ask you to pick the game window each time recording starts." : "Your desktop asks which screen to share the first time, then remembers it.") : st.capture === "game"
+    ? "Records only the window of the game in front when you start. Best with borderless or windowed games. If no game is found it records the whole display."
+    : "Records everything on the selected display.";
+  setSwitch($("#swCursor"), st.cursor);
+  setSwitch($("#swSounds"), st.sounds);
+  setSwitch($("#swIndicator"), !st.noIndicator);
+  setSwitch($("#swFolders"), st.appFolders);
+  $("#rowApp").hidden = !st.appFolders;
+  if(document.activeElement !== $("#txtApp")) $("#txtApp").value = s.target ? s.target.name : "";
+  $("#appExe").textContent = s.target && s.target.exe ? s.target.exe : "desktop";
+  $("#txtApp").disabled = !(s.target && s.target.exe);
+  $("#targetLine").innerHTML = st.appFolders ? 'Next clip goes to <b></b>' : '';
+  if(st.appFolders) $("#targetLine b").textContent = s.target ? s.target.name : "Desktop";
+  if(document.activeElement !== $("#txtDir")) $("#txtDir").value = st.outputDir;
+  const au = $("#selAudio");
+  const want = ["", ...audioList];
+  if(st.audioDevice && !want.includes(st.audioDevice)) want.push(st.audioDevice);
+  if(au.options.length !== want.length || [...au.options].some((o,i)=>o.value!==want[i])){
+    au.innerHTML = ""; want.forEach(v=>{const o=document.createElement("option");o.value=v;o.textContent=v||"No audio";au.appendChild(o)});
+  }
+  au.value = st.audioDevice;
+}
+
+function render(s){
+  if(!s) return;
+  const first = S === null;
+  S = (Date.now() < dirtyUntil && S) ? Object.assign(s, {settings:S.settings}) : s;
+  if(first){ buildAll(); }
+  s = S;
+
+  // hotkey labels
+  const hl = s.hotkeyLabels || {};
+  [["kbOverlay","overlay"],["kbRec","record"],["fRec","record"],["kbSave","save"],["fSave","save"],["kbShot","shot"],["fShot","shot"],["kbReplay","replay"],["fReplay","replay"]].forEach(([id,k])=>{
+    if(hl[k] === undefined) return;
+    const el = $("#"+id), btn = /^kb(Rec|Save|Shot|Replay)$/.test(id), v = hl[k] || "Off";
+    el.textContent = (btn && v.startsWith("Ctrl+Shift+")) ? v.slice(11) : v;
+    el.title = v;
+  });
+
+  // window state (the page draws its own frame)
+  const mx = !!(s.window && s.window.maximized);
+  document.body.classList.toggle("maxed", mx);
+  $("#wMaxIco").innerHTML = mx
+    ? '<rect x="2.5" y="3.5" width="7" height="7" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M4 3.5V1.5h6.5V8H9" stroke="currentColor" stroke-width="1.2" fill="none"/>'
+    : '<rect x="1.5" y="1.5" width="9" height="9" stroke="currentColor" stroke-width="1.3" fill="none"/>';
+
+  // header + footer
+  $("#chipRec").hidden = !s.record.running;
+  $("#recTime").textContent = fmtTime(s.record.elapsed);
+  $("#chipReplay").hidden = !s.replay.running;
+  const encTxt = s.detecting ? "Detecting encoders..." : (s.encoder ? (ENC_PRETTY[s.encoder]||s.encoder) : (s.ffmpeg ? "No working encoder for these settings" : "ffmpeg not found"));
+  $("#encLine").textContent = encTxt;
+  $("#footEnc").innerHTML = '<i class="dot '+((s.encoder&&!s.detecting)?"":"warn")+'"></i>'+(s.detecting?"Detecting encoders...":("Encoder: "+encTxt))+' &nbsp;&middot;&nbsp; v'+s.version;
+
+  // banners
+  const ban = $("#banner"), bb = $("#bannerBtn");
+  let msg = "", btn = "";
+  if(!s.ffmpeg){ msg = s.installing ? "Installing ffmpeg... this can take a few minutes (about 80 MB)." : "ffmpeg is required for recording and was not found."; btn = s.installing ? "" : "Install ffmpeg automatically"; }
+  else if(s.noDdagrab){ msg = "Your ffmpeg is too old for screen capture (version 6.1 or newer is needed)."; btn = s.installing ? "" : "Install a newer ffmpeg"; }
+  else if(s.notice){ msg = s.notice; btn = ""; }
+  else if(s.hotkeyBad && s.hotkeyBad.length){ msg = "These hotkeys are used by another program and won't work: " + s.hotkeyBad.join(", ") + ". Pick different ones under Settings > Hotkeys, or use the buttons."; }
+  ban.hidden = !msg; $("#bannerText").textContent = msg; bb.hidden = !btn; bb.textContent = btn;
+
+  const eb = $("#errBox");
+  if(s.error){ eb.hidden = false; const i = s.error.indexOf(":"); $("#errText").textContent = "Something went wrong"; $("#errPre").textContent = s.error; }
+  else eb.hidden = true;
+
+  // replay tile
+  const rp = s.replay.running;
+  $("#tileReplay").classList.toggle("active", rp);
+  setSwitch($("#swReplay"), rp);
+  $("#btnSaveReplay").disabled = !rp;
+  $("#replaySub").textContent = rp
+    ? "Buffering the last " + fmtLen(s.replay.seconds) + ". Press save any time to keep it."
+    : "Keeps the last " + fmtLen(s.replay.seconds) + " so you can save it after the moment happens.";
+  $("#replayBar").style.width = rp ? Math.min(100, Math.round(100*s.replayWarm/s.replay.seconds))+"%" : "0%";
+
+  // record tile
+  const rc = s.record.running;
+  const tr = $("#tileRec");
+  tr.classList.toggle("recording", rc);
+  $("#bigTime").textContent = fmtTime(s.record.elapsed);
+  $("#recLabel").textContent = rc ? "Stop" : "Start";
+  $("#recIcon").innerHTML = '<use href="#'+(rc?"i-stop":"i-rec")+'"/>';
+  $("#btnRec").className = "btn kb " + (rc ? "danger" : "primary");
+  const gm = s.settings.capture === "game";
+  $("#recSub").textContent = rc ? (gm ? "Recording the game window. Press stop to save the video." : "Recording your screen. Press stop to save the video.")
+                                : (gm ? "Record just the game window until you stop." : "Record your whole screen until you stop. Great for longer sessions.");
+
+  const canCapture = s.ffmpeg && !s.noDdagrab;
+  $("#swReplay").style.opacity = canCapture ? 1 : .4;
+  $("#btnRec").disabled = !canCapture;
+  $("#btnShot").disabled = !canCapture;
+
+  renderSettings(s);
+
+  // toast
+  if(lastToast === null){ lastToast = s.toast.id; }
+  else if(s.toast.id !== lastToast){ lastToast = s.toast.id; showToast(s.toast); loadRecent(true); }
+}
+
+function buildAll(){
+  buildSeg($("#segQuality"), QUALITY, "quality");
+  buildSeg($("#segFps"), FPS, "fps");
+  buildSeg($("#segCodec"), CODEC, "codec");
+  buildSeg($("#segCapture"), CAPTURE, "capture");
+  buildSeg($("#segLen"), LENS.map(v=>[v,LENLAB[v]]), "replaySeconds");
+  buildSelect($("#selHotkeys"), HOTKEYS);
+}
+
+let selMode = false, galList = [];
+const sel = new Set();
+function updSel(){
+  $("#items").classList.toggle("selmode", selMode);
+  $("#btnSel").textContent = selMode ? "Cancel" : "Select";
+  $("#btnSelAll").hidden = !selMode; $("#btnDel").hidden = !selMode; $("#selCnt").hidden = !selMode;
+  $("#btnDel").disabled = sel.size === 0;
+  $("#selCnt").textContent = sel.size ? sel.size + " selected" : "Pick clips";
+  $("#btnSelAll").textContent = sel.size && sel.size === galList.length ? "Select none" : "Select all";
+}
+function setSelMode(on){ selMode = on; if(!on) sel.clear(); document.querySelectorAll("#items .item").forEach(b=>b.classList.toggle("sel", sel.has(b.dataset.p))); updSel(); }
+async function deleteSelected(){
+  if(!sel.size) return;
+  const n = sel.size;
+  if(!await askConfirm("Delete "+n+" selected item"+(n>1?"s":"")+" permanently? This cannot be undone.", "Delete")) return;
+  try{ await api("/api/delete", {paths:[...sel]}); }catch(e){}
+  setSelMode(false); loadRecent(true); refresh();
+}
+document.addEventListener("keydown", e=>{ if(selMode && e.key==="Delete" && !/INPUT|TEXTAREA|SELECT/.test((e.target||{}).tagName||"")) deleteSelected(); else if(selMode && e.key==="Escape") setSelMode(false); });
+
+async function loadRecent(force){
+  try{
+    const list = await api("/api/recent");
+    const key = JSON.stringify(list);
+    if(!force && key === lastRecentKey) return;
+    lastRecentKey = key;
+    const box = $("#items"); box.innerHTML = "";
+    const have = new Set(list.map(i=>i.path)); [...sel].forEach(p=>{ if(!have.has(p)) sel.delete(p); });
+    galList = list; updSel();
+    if(!list.length){ box.innerHTML = '<div class="empty">Nothing here yet. Saved replays, recordings and screenshots will show up in this gallery.</div>'; return; }
+    list.forEach(it=>{
+      const b = document.createElement("button"); b.className = "item";
+      const icon = it.kind==="image" ? "i-img" : "i-film";
+      const label = it.kind==="replay" ? "Replay" : it.kind==="image" ? "Screenshot" : "Video";
+      b.innerHTML = '<div class="thumb '+it.kind+'"><svg width="30" height="30"><use href="#'+icon+'"/></svg><em>'+label+'</em></div><div class="meta"><b></b><span></span></div>';
+      if(it.folder){ const t = document.createElement("i"); t.className = "tag"; t.textContent = it.folder; b.querySelector(".thumb").appendChild(t); }
+      b.style.position = "relative";
+      b.querySelector("b").textContent = it.name;
+      b.querySelector("span").textContent = it.when + "  -  " + it.sizeMB + " MB";
+      const ckb = document.createElement("div"); ckb.className = "ck"; b.appendChild(ckb);
+      b.classList.toggle("sel", sel.has(it.path)); b.dataset.p = it.path;
+      b.onclick = () => {
+        if(selMode){ if(sel.has(it.path)) sel.delete(it.path); else sel.add(it.path); b.classList.toggle("sel", sel.has(it.path)); updSel(); return; }
+        it.kind === "image" ? api("/api/open", {path: it.path}) : openEditor(it);
+      };
+      b.title = it.kind === "image" ? "Open" : "Click to watch and trim";
+      box.appendChild(b);
+    });
+  }catch(e){}
+}
+
+async function loadAudio(refresh){
+  try{ const d = await api("/api/devices"+(refresh?"?refresh=1":"")); audioList = d.audio || []; if(S) renderSettings(S); }catch(e){}
+}
+
+async function refresh(){ try{ render(await api("/api/state")); }catch(e){} }
+
+// ---------- wiring ----------
+$("#swReplay").onclick = () => { if(!S) return; post(S.replay.running ? "/api/replay/stop" : "/api/replay/start"); };
+$("#btnSaveReplay").onclick = () => post("/api/replay/save");
+$("#btnRec").onclick = () => { if(!S) return; post(S.record.running ? "/api/record/stop" : "/api/record/start"); };
+$("#btnShot").onclick = () => post("/api/screenshot");
+$("#btnFolder").onclick = () => post("/api/open-folder");
+$("#btnSel").onclick = () => setSelMode(!selMode);
+$("#btnSelAll").onclick = () => { if(sel.size === galList.length) sel.clear(); else galList.forEach(i=>sel.add(i.path)); document.querySelectorAll("#items .item").forEach(b=>b.classList.toggle("sel", sel.has(b.dataset.p))); updSel(); };
+$("#btnDel").onclick = deleteSelected;
+function addBlack(v){ v = (v||"").trim(); if(!v || !S) return; const l = S.settings.blacklist || []; if(!l.some(x=>x.toLowerCase()===v.toLowerCase())) change("blacklist", [...l, v]); }
+$("#btnBlack").onclick = () => { addBlack($("#txtBlack").value); $("#txtBlack").value = ""; };
+$("#txtBlack").onkeydown = e => { if(e.key==="Enter"){ addBlack(e.target.value); e.target.value = ""; } };
+$("#btnBlackCur").onclick = () => { if(S && S.target && S.target.exe) addBlack(S.target.exe.replace(/\.exe$/i,"")); };
+$("#btnQuit").onclick = async () => { if(await askConfirm("Quit EvilDuckClip? Recording and Instant Replay will stop.", "Quit")) api("/api/quit", {}).catch(()=>{}); };
+$("#errBtn").onclick = () => post("/api/clear-error");
+$("#bannerBtn").onclick = () => post("/api/install-ffmpeg");
+$("#btnAudioRefresh").onclick = () => loadAudio(true);
+$("#selMonitor").onchange = e => change("monitor", Number(e.target.value));
+$("#selEncoder").onchange = e => change("encoder", e.target.value);
+$("#selHotkeys").onchange = e => {
+  const v = e.target.value;
+  if(v === "custom"){
+    const hl = S.hotkeyLabels || {};
+    S.settings.hotkeyCustom = [hl.overlay||"", hl.record||"", hl.save||"", hl.shot||"", hl.replay||""];
+  }
+  change("hotkeys", v);
+};
+$("#selAudio").onchange = e => change("audioDevice", e.target.value);
+function applyLen(){
+  const v = parseLen($("#txtLen").value);
+  if(v === null){ note("Type a length like 90, 1:30, 2m or 1h"); return; }
+  if(v < 10 || v > 3600){ note("Pick a length between 10 seconds and 60 minutes"); return; }
+  $("#txtLen").value = "";
+  change("replaySeconds", v);
+  if(S && S.replay.running) showToast({text:"New length applies the next time Instant Replay starts", kind:"info"});
+}
+$("#btnLen").onclick = applyLen;
+$("#txtLen").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); applyLen(); } });
+$("#swCursor").onclick = () => change("cursor", !S.settings.cursor);
+$("#swSounds").onclick = () => change("sounds", !S.settings.sounds);
+$("#swIndicator").onclick = () => change("noIndicator", !S.settings.noIndicator);
+$("#swFolders").onclick = () => change("appFolders", !S.settings.appFolders);
+$("#txtApp").onchange = e => { if(S && S.target && S.target.exe) post("/api/alias", {exe:S.target.exe, name:e.target.value.trim()}); };
+$("#txtDir").onchange = e => change("outputDir", e.target.value.trim());
+document.querySelectorAll(".switch").forEach(el=>el.addEventListener("keydown", e=>{ if(e.key===" "||e.key==="Enter"){e.preventDefault();el.click();} }));
+
+// ---------- custom hotkey capture ----------
+const CODE_KEYS = {Space:"Space",Tab:"Tab",Enter:"Enter",NumpadEnter:"Enter",Insert:"Insert",Delete:"Delete",Home:"Home",End:"End",PageUp:"PageUp",PageDown:"PageDown",
+  ArrowLeft:"Left",ArrowUp:"Up",ArrowRight:"Right",ArrowDown:"Down",CapsLock:"CapsLock",ScrollLock:"ScrollLock",Pause:"Pause",PrintScreen:"PrintScreen",NumLock:"NumLock",ContextMenu:"Menu",
+  Backquote:"Backtick",Minus:"Minus",Equal:"Equals",BracketLeft:"LeftBracket",BracketRight:"RightBracket",Backslash:"Backslash",Semicolon:"Semicolon",Quote:"Quote",Comma:"Comma",Period:"Period",Slash:"Slash",
+  NumpadAdd:"NumPlus",NumpadSubtract:"NumMinus",NumpadMultiply:"NumMul",NumpadDivide:"NumDiv",NumpadDecimal:"NumDot",Backspace:"Backspace"};
+function comboFromEvent(e){
+  let key = null, m;
+  if((m = /^Key([A-Z])$/.exec(e.code))) key = m[1];
+  else if((m = /^Digit(\d)$/.exec(e.code))) key = m[1];
+  else if((m = /^Numpad(\d)$/.exec(e.code))) key = "Num"+m[1];
+  else if((m = /^F(\d{1,2})$/.exec(e.code)) && +m[1] >= 1 && +m[1] <= 24) key = "F"+m[1];
+  else if(CODE_KEYS[e.code]) key = CODE_KEYS[e.code];
+  if(!key) return {err:"That key can't be used as a hotkey"};
+  const mods = [];
+  if(e.ctrlKey) mods.push("Ctrl");
+  if(e.altKey) mods.push("Alt");
+  if(e.shiftKey) mods.push("Shift");
+  if(e.metaKey) mods.push("Win");
+  return {combo:[...mods, key].join("+"), bare: !mods.length && !/^F\d+$/.test(key)};
+}
+function note(text){ showToast({text, kind:"err"}); }
+function startCapture(i){
+  if(!S) return;
+  if(capIdx === i){ stopCapture(true); return; }
+  const wasCapturing = capIdx >= 0;
+  capIdx = i;
+  if(!wasCapturing) api("/api/hotkeys/pause", {}).catch(()=>{});
+  renderSettings(S);
+}
+function stopCapture(resume){
+  if(capIdx < 0) return;
+  capIdx = -1;
+  renderSettings(S);
+  if(resume) api("/api/hotkeys/resume", {}).then(render).catch(()=>{});
+}
+document.querySelectorAll("#customKeys button").forEach(b=>b.onclick = () => startCapture(Number(b.dataset.i)));
+window.addEventListener("blur", () => stopCapture(true));
+window.addEventListener("keydown", e => {
+  if(capIdx < 0) return;
+  e.preventDefault(); e.stopPropagation();
+  if(["Control","Shift","Alt","Meta","AltGraph"].includes(e.key)) return;
+  const i = capIdx, cur = (S.settings.hotkeyCustom||["","","","",""]).slice();
+  if(e.key === "Escape"){ stopCapture(true); return; }
+  let next;
+  if(e.key === "Backspace" && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey){
+    if(i === 0){ note("The overlay hotkey is how you get back to this window, so it can't be turned off"); return; }
+    next = "";
+  } else {
+    const r = comboFromEvent(e);
+    if(r.err){ note(r.err); return; }
+    if(cur.some((c,j)=>j!==i && c === r.combo)){ note(r.combo + " is already used by another action"); return; }
+    next = r.combo;
+    if(r.bare) showToast({text:r.combo + " is now a global hotkey, so it will stop working in other programs while EvilDuckClip is open", kind:"info"});
+  }
+  cur[i] = next;
+  capIdx = -1;
+  change("hotkeyCustom", cur).then(()=>api("/api/hotkeys/resume", {}).then(render).catch(()=>{}));
+}, true);
+
+// ---------- window frame ----------
+const win = (action, edge) => api("/api/window", {action, edge}).then(render).catch(()=>{});
+$("#wMin").onclick = () => win("min");
+$("#wMax").onclick = () => win("max");
+$("#wClose").onclick = () => win("close");
+$("#hdr").addEventListener("mousedown", e => {
+  if(e.button !== 0 || e.target.closest("button,input,select,kbd,a")) return;
+  win("drag");
+});
+$("#hdr").addEventListener("dblclick", e => { if(!e.target.closest("button,input,select,kbd,a")) win("max"); });
+document.querySelectorAll(".grip").forEach(g => g.addEventListener("mousedown", e => { if(e.button === 0){ e.preventDefault(); win("resize", g.dataset.e); } }));
+
+// ---------- clip editor ----------
+const vid = $("#vid");
+const ED = {it:null, dur:0, start:0, end:0, precise:true, busy:false, playSel:false};
+function fmtT(x){ x = Math.max(0, x); const m = Math.floor(x/60), r = x - m*60; return m + ":" + (r<10?"0":"") + r.toFixed(1); }
+function parseT(t){
+  t = (t||"").trim(); let m;
+  if((m = /^(\d+):(\d{1,2}(?:\.\d+)?)$/.exec(t))) return +m[1]*60 + parseFloat(m[2]);
+  if((m = /^(\d+(?:\.\d+)?)$/.exec(t))) return parseFloat(m[1]);
+  return null;
+}
+function edLayout(){
+  const d = ED.dur || 1, pct = t => (100*Math.min(Math.max(t,0),d)/d) + "%";
+  $("#hdS").style.left = pct(ED.start); $("#hdE").style.left = pct(ED.end);
+  $("#tlSel").style.left = pct(ED.start); $("#tlSel").style.width = (100*Math.max(ED.end-ED.start,0)/d) + "%";
+  $("#tlPh").style.left = pct(vid.currentTime || 0);
+  if(document.activeElement !== $("#inS")) $("#inS").value = fmtT(ED.start);
+  if(document.activeElement !== $("#inE")) $("#inE").value = fmtT(ED.end);
+  $("#edDur").textContent = fmtT(ED.dur); $("#edNow").textContent = fmtT(vid.currentTime || 0);
+  $("#edSum").innerHTML = ED.dur ? 'Keeping <b>' + fmtT(ED.end-ED.start) + '</b> of ' + fmtT(ED.dur) : "";
+  $("#edPlayIco").innerHTML = vid.paused ? '<path fill="currentColor" d="M7 4.5v15l12-7.5z"/>' : '<path fill="currentColor" d="M6 4.5h4v15H6zM14 4.5h4v15h-4z"/>';
+  $("#modeNote").textContent = ED.precise
+    ? "Precise: the cut is exact to the frame. The clip is re-encoded with your encoder, so it takes a little longer."
+    : "Fast: nothing is re-encoded so it is instant and lossless, but the start can snap back to the previous keyframe, up to about 2 seconds early.";
+  document.querySelectorAll("#segMode button").forEach(b=>b.classList.toggle("on", (b.dataset.val==="precise") === ED.precise));
+}
+function edMsg(t){ const el = $("#edMsg"); el.hidden = !t; el.textContent = t || ""; }
+async function openEditor(it){
+  if(!it || it.kind === "image") return;
+  Object.assign(ED, {it, dur:0, start:0, end:0, busy:false, playSel:false});
+  $("#edName").textContent = it.name; $("#edFolder").textContent = it.folder ? "Folder: " + it.folder : "";
+  $("#edErr").hidden = true; edMsg(""); $("#edBusy").hidden = true;
+  $("#editor").hidden = false; edLayout();
+  const q = "path=" + encodeURIComponent(it.path) + "&t=" + TOKEN;
+  vid.src = "/clip?" + q; vid.load();
+  try{
+    const info = await api("/api/clipinfo?" + q);
+    if(info.error) edMsg(info.error);
+    if(info.duration > 0){ ED.dur = info.duration; ED.end = ED.dur; }
+  }catch(e){ edMsg("Could not read this clip."); }
+  edLayout();
+}
+let fsOn = false, fsTimer = 0;
+function fmtT(t){ t = Math.max(0, t||0); return Math.floor(t/60) + ":" + String(Math.floor(t%60)).padStart(2,"0"); }
+function setFs(on){
+  fsOn = on; const st = document.querySelector(".ed-stage");
+  st.classList.toggle("fs", on); st.classList.remove("idle");
+  if(on){ try{ const p = document.documentElement.requestFullscreen && document.documentElement.requestFullscreen(); if(p && p.catch) p.catch(()=>{}); }catch(e){} }
+  else if(document.fullscreenElement){ try{ document.exitFullscreen(); }catch(e){} }
+  fsTick();
+}
+function fsTick(){ const d = vid.duration || ED.dur || 0; $("#fsSeek").value = d ? Math.round((vid.currentTime/d)*1000) : 0; $("#fsTm").textContent = fmtT(vid.currentTime) + " / " + fmtT(d); $("#fsPlay").innerHTML = vid.paused ? "&#9654;" : "&#10074;&#10074;"; }
+["timeupdate","play","pause","loadedmetadata"].forEach(ev => vid.addEventListener(ev, fsTick));
+$("#fsBtn").onclick = () => setFs(!fsOn);
+$("#fsPlay").onclick = () => $("#edPlay").click();
+$("#fsSeek").oninput = e => { const d = vid.duration || ED.dur || 0; if(d) vid.currentTime = (e.target.value/1000)*d; };
+vid.addEventListener("dblclick", () => setFs(!fsOn));
+vid.addEventListener("click", () => { if(fsOn) $("#edPlay").click(); });
+document.querySelector(".ed-stage").addEventListener("mousemove", () => { const st = document.querySelector(".ed-stage"); st.classList.remove("idle"); clearTimeout(fsTimer); if(fsOn) fsTimer = setTimeout(()=>st.classList.add("idle"), 2500); });
+document.addEventListener("fullscreenchange", () => { if(!document.fullscreenElement && fsOn) setFs(false); });
+function closeEditor(){
+  if(ED.busy) return;
+  if(fsOn) setFs(false);
+  vid.pause(); vid.removeAttribute("src"); vid.load();
+  $("#editor").hidden = true; ED.it = null;
+}
+vid.addEventListener("loadedmetadata", () => {
+  if(isFinite(vid.duration) && vid.duration > 0 && !ED.dur){ ED.dur = vid.duration; ED.end = ED.dur; }
+  edLayout();
+});
+vid.addEventListener("error", () => {
+  if(!ED.it) return;
+  $("#edErr").hidden = false;
+  $("#edErr").textContent = "This clip can't be previewed here (HEVC and AV1 clips may need a codec from Microsoft). You can still trim it with the Start and End boxes, or open it in your player.";
+});
+["timeupdate","play","pause","seeked"].forEach(ev => vid.addEventListener(ev, () => {
+  if(ED.playSel && !vid.paused && vid.currentTime >= ED.end){ vid.pause(); ED.playSel = false; }
+  edLayout();
+}));
+function edSeek(t){ if(vid.readyState > 0) vid.currentTime = Math.min(Math.max(t,0), ED.dur || t); edLayout(); }
+function timeAt(e){ const r = $("#tl").getBoundingClientRect(); return Math.min(Math.max((e.clientX - r.left)/r.width, 0), 1) * ED.dur; }
+function dragHandle(which){
+  return e => {
+    e.preventDefault(); e.stopPropagation();
+    const el = e.currentTarget; el.setPointerCapture(e.pointerId);
+    const move = ev => {
+      const t = timeAt(ev);
+      if(which === "s"){ ED.start = Math.min(t, ED.end - 0.2); edSeek(ED.start); }
+      else { ED.end = Math.max(t, ED.start + 0.2); edSeek(ED.end); }
+      ED.playSel = false; edLayout();
+    };
+    const up = () => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); };
+    el.addEventListener("pointermove", move); el.addEventListener("pointerup", up);
+  };
+}
+$("#hdS").addEventListener("pointerdown", dragHandle("s"));
+$("#hdE").addEventListener("pointerdown", dragHandle("e"));
+$("#tl").addEventListener("pointerdown", e => { if(e.target.id === "hdS" || e.target.id === "hdE") return; ED.playSel = false; edSeek(timeAt(e)); });
+$("#setS").onclick = () => { ED.start = Math.max(0, Math.min(vid.currentTime || 0, ED.end - 0.2)); edLayout(); };
+$("#setE").onclick = () => { ED.end = Math.min(ED.dur, Math.max(vid.currentTime || 0, ED.start + 0.2)); edLayout(); };
+$("#inS").onchange = e => { const t = parseT(e.target.value); if(t !== null) ED.start = Math.max(0, Math.min(t, ED.end - 0.2)); edLayout(); };
+$("#inE").onchange = e => { const t = parseT(e.target.value); if(t !== null) ED.end = Math.min(ED.dur, Math.max(t, ED.start + 0.2)); edLayout(); };
+$("#edPlay").onclick = () => { if(vid.paused) vid.play().catch(()=>{}); else vid.pause(); };
+$("#edPlaySel").onclick = () => { ED.playSel = true; edSeek(ED.start); vid.play().catch(()=>{}); };
+document.querySelectorAll("#segMode button").forEach(b => b.onclick = () => { ED.precise = b.dataset.val === "precise"; edLayout(); });
+$("#edClose").onclick = closeEditor;
+$("#editor").addEventListener("mousedown", e => { if(e.target.id === "editor") closeEditor(); });
+$("#edOpen").onclick = () => { if(ED.it) api("/api/open", {path: ED.it.path}); };
+async function doTrim(replace){
+  if(!ED.it || ED.busy) return;
+  if(ED.end - ED.start < 0.2){ edMsg("Pick a part that is at least a fraction of a second long."); return; }
+  if(ED.start <= 0.05 && ED.end >= ED.dur - 0.05){ edMsg("The whole clip is selected. Move the handles or type a Start and End time first."); return; }
+  if(replace && !(await askConfirm("Replace the original clip with the trimmed version? The original will be gone.", "Replace"))) return;
+  ED.busy = true; edMsg(""); $("#edBusy").hidden = false;
+  const path = ED.it.path;
+  if(replace){ vid.pause(); vid.removeAttribute("src"); vid.load(); } // let go of the file before it is overwritten
+  try{
+    const r = await api("/api/trim", {path, start: ED.start, end: ED.end, precise: ED.precise, replace});
+    ED.busy = false; $("#edBusy").hidden = true;
+    if(r.ok){ closeEditor(); loadRecent(true); }
+    else { edMsg(r.error || "Trimming failed."); if(replace){ vid.src = "/clip?path=" + encodeURIComponent(path) + "&t=" + TOKEN; vid.load(); } }
+  }catch(e){ ED.busy = false; $("#edBusy").hidden = true; edMsg("Trimming failed."); }
+}
+$("#edSave").onclick = () => doTrim(false);
+$("#edReplace").onclick = () => doTrim(true);
+window.addEventListener("keydown", e => {
+  if($("#editor").hidden || !$("#confirm").hidden || capIdx >= 0) return;
+  if(e.key === "Escape"){ if(fsOn) setFs(false); else closeEditor(); return; }
+  if(e.key.toLowerCase() === "f" && !(e.target.closest && e.target.closest("input"))){ setFs(!fsOn); return; }
+  if(e.target.closest && e.target.closest("input")) return;
+  if(e.key === " "){ e.preventDefault(); $("#edPlay").click(); }
+  else if(e.key === "[" || e.key.toLowerCase() === "i") $("#setS").click();
+  else if(e.key === "]" || e.key.toLowerCase() === "o") $("#setE").click();
+  else if(e.key === "ArrowLeft"){ e.preventDefault(); edSeek((vid.currentTime||0) - (e.shiftKey ? 0.1 : 1)); }
+  else if(e.key === "ArrowRight"){ e.preventDefault(); edSeek((vid.currentTime||0) + (e.shiftKey ? 0.1 : 1)); }
+});
+
+refresh(); loadAudio(false); loadRecent(true);
+setInterval(()=>{ if(!document.hidden) refresh(); }, 1000);
+setInterval(()=>{ if(!document.hidden) loadRecent(false); }, 5000);
+document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) refresh(); });
+</script>
+</body>
+</html>

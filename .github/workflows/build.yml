@@ -1,0 +1,67 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - name: Build
+        run: cargo build --release
+      - name: Test
+        run: cargo test --release
+      - name: Size and smoke test
+        shell: bash
+        run: |
+          ls -l target/release/evilduckclip.exe
+          target/release/evilduckclip.exe --version || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EvilDuckClip-windows
+          path: core/target/release/evilduckclip.exe
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: core/target/release/evilduckclip.exe
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            core
+            ui
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libpipewire-0.3-dev libx11-dev libxrandr-dev \
+            libglib2.0-dev pkg-config build-essential
+      - name: Build the daemon and the window helper
+        run: |
+          cargo build --release --manifest-path core/Cargo.toml
+          cargo build --release --manifest-path ui/Cargo.toml
+      - name: Test
+        run: cargo test --release --manifest-path core/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EvilDuckClip-linux
+          path: |
+            core/target/release/evilduckclip
+            ui/target/release/evilduckclip-ui

@@ -1,0 +1,102 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod app;
+mod appname;
+mod clip;
+mod hk;
+mod http;
+mod keys;
+#[cfg(unix)]
+mod plat;
+#[cfg(windows)]
+#[path = "plat_win.rs"]
+mod plat;
+#[cfg(windows)]
+mod toast_win;
+#[cfg(windows)]
+mod tray_win;
+#[cfg(windows)]
+mod ui_win;
+#[cfg(unix)]
+mod way;
+#[cfg(windows)]
+#[path = "way_win.rs"]
+mod way;
+#[cfg(unix)]
+mod x11;
+
+use std::net::TcpListener;
+use std::time::Duration;
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() >= 2 && args[0] == "--do" {
+        let ok = http::client("POST", &format!("/api/do?a={}", args[1]), Duration::from_secs(5)).is_some();
+        if !ok {
+            eprintln!("EvilDuckClip is not running");
+            std::process::exit(1);
+        }
+        return;
+    }
+    #[cfg(windows)]
+    {
+        plat::enable_dpi_aware();
+        if args.len() >= 4 && args[0] == "--ui" {
+            ui_win::run(&args[1], args[2].parse().unwrap_or(1280), args[3].parse().unwrap_or(840));
+        }
+        if args.len() >= 3 && args[0] == "--toast" {
+            toast_win::run(&args[1], &args[2]);
+        }
+    }
+    if args.first().map(|s| s.as_str()) == Some("--pwcap") {
+        way::pwcap_main(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("--version") {
+        println!("{}", app::VERSION);
+        return;
+    }
+    let mut ln = TcpListener::bind(app::LISTEN);
+    if ln.is_err() && http::take_over() {
+        for _ in 0..25 {
+            if ln.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            ln = TcpListener::bind(app::LISTEN);
+        }
+    }
+    let ln = match ln {
+        Ok(l) => l,
+        Err(_) => {
+            // Same version already running: ask it to show its window.
+            let _ = http::client("POST", "/api/show", Duration::from_secs(5));
+            return;
+        }
+    };
+    #[cfg(unix)]
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        eprintln!("EvilDuckClip: no graphical display found (DISPLAY is not set)");
+        std::process::exit(1);
+    }
+    if way::wants_wayland_keys() {
+        way::loop_start(); // shortcut presses and portal replies arrive on a GLib main loop
+    }
+    let a = app::init_app();
+    plat::reap_strays(&a.seg_dir.to_string_lossy());
+    let (mode, custom) = {
+        let g = a.m.lock().unwrap();
+        (g.settings.hotkeys.clone(), g.settings.hotkey_custom.clone())
+    };
+    let res = keys::start(&mode, &custom, |id| app::app().on_hotkey(id));
+    {
+        let mut g = a.m.lock().unwrap();
+        g.hotkey_bad = res.bad;
+        g.hotkey_labs = res.labels;
+    }
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(move || http::serve(ln)).ok();
+    std::thread::Builder::new().stack_size(256 * 1024).spawn(|| app::app().track_foreground()).ok();
+    plat::tray_start();
+    a.show_ui();
+    loop {
+        std::thread::park();
+    }
+}

@@ -1,0 +1,122 @@
+//! Screen capture arguments for Windows: ddagrab (Desktop Duplication, GPU frames) with GDI as the safe fallback.
+//! The `conv_cpu` flag means "use GDI" here; reap_locked sets it after a quick failure or a stall.
+use super::*;
+
+impl App {
+    pub(super) fn capture_supported(&self) -> bool {
+        let (out, _) = self.run_ff(Duration::from_secs(15), &sv(&["-hide_banner", "-filters"]));
+        out.contains("ddagrab")
+    }
+
+    pub(super) fn probe_args(&self, name: &str) -> Option<Vec<String>> {
+        Some(sv(&["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30", "-frames:v", "10",
+            "-pix_fmt", "yuv420p", "-c:v", name, "-f", "null", "-"]))
+    }
+
+    pub(super) fn open_way(&self, _s: &Settings, _fps: i64, _frames: i32) -> Result<WaySrc, String> {
+        Err("Wayland capture is not available on Windows".into())
+    }
+
+    /// The ddagrab source: the whole display, or only the game window's area.
+    fn grab_source(&self, s: &Settings, fps: i64) -> (String, String) {
+        let mons = monitor_rects();
+        let mut idx = if s.monitor >= 0 && (s.monitor as usize) < mons.len() { s.monitor as usize } else { 0 };
+        let mut extra = String::new();
+        let mut note = String::new();
+        if s.capture == "game" {
+            match self.game_region() {
+                Some((gx, gy, gw, gh)) => {
+                    idx = monitor_index_at(gx + gw / 2, gy + gh / 2);
+                    let m = mons[idx.min(mons.len() - 1)];
+                    let x0 = (gx - m[0]).max(0);
+                    let y0 = (gy - m[1]).max(0);
+                    let x1 = (gx - m[0] + gw).min(m[2]);
+                    let y1 = (gy - m[1] + gh).min(m[3]);
+                    let (w, h) = ((x1 - x0) & !1, (y1 - y0) & !1);
+                    if w >= 64 && h >= 64 {
+                        extra = format!(":video_size={}x{}:offset_x={}:offset_y={}", w, h, x0, y0);
+                    } else {
+                        note = "no game window in front, capturing the whole display".into();
+                    }
+                }
+                None => note = "no game window in front, capturing the whole display".into(),
+            }
+        }
+        (format!("ddagrab=output_idx={}:framerate={}:draw_mouse={}{}", idx, fps, if s.cursor { 1 } else { 0 }, extra), note)
+    }
+
+    /// GDI capture of one display (or just the game window): slower than Desktop Duplication, but it never "loses access".
+    fn gdi_args(&self, s: &Settings, kind: &str) -> (Vec<String>, Vec<String>, String) {
+        let mons = monitor_rects();
+        let mut r = mons[if s.monitor >= 0 && (s.monitor as usize) < mons.len() { s.monitor as usize } else { 0 }];
+        if s.capture == "game" {
+            if let Some((gx, gy, gw, gh)) = self.game_region() {
+                r = [gx, gy, gw, gh];
+            }
+        }
+        let (w, h) = (r[2] & !1, r[3] & !1);
+        let fps = s.fps.min(30); // GDI cannot keep up with more, and trying makes the game stutter
+        let mut inputs = sv(&["-f", "gdigrab", "-framerate", &fps.to_string(), "-draw_mouse", if s.cursor { "1" } else { "0" },
+            "-rtbufsize", "64M", "-offset_x", &r[0].to_string(), "-offset_y", &r[1].to_string(),
+            "-video_size", &format!("{}x{}", w, h), "-i", "desktop"]);
+        let mut chain = String::from("[0:v]");
+        let bo = self.blackout_link(s);
+        if !bo.is_empty() {
+            chain += &format!("format=bgra,{},", bo);
+        }
+        chain += if kind == "cpu" { "format=yuv420p" } else { "format=nv12" };
+        let mut outputs = sv(&["-filter_complex", &format!("{}[v]", chain), "-map", "[v]", "-fps_mode:v", "cfr"]);
+        if !s.audio_device.is_empty() {
+            inputs.extend(sv(&["-rtbufsize", "256M", "-f", "dshow", "-i", &format!("audio={}", s.audio_device)]));
+            outputs.extend(sv(&["-map", "1:a", "-c:a", "aac", "-b:a", "160k", "-af", "aresample=async=1:first_pts=0"]));
+        }
+        (inputs, outputs, "using compatibility screen capture".into())
+    }
+
+    pub(super) fn capture_args(&self, s: &Settings, kind: &str, _ws: Option<&WaySrc>) -> Result<(Vec<String>, Vec<String>, String), String> {
+        if self.m.lock().unwrap().conv_cpu {
+            return Ok(self.gdi_args(s, kind));
+        }
+        let (mut chain, note) = self.grab_source(s, s.fps);
+        let mut inputs = sv(&["-init_hw_device", "d3d11va"]);
+        let bo = self.blackout_link(s);
+        if !bo.is_empty() {
+            // the frames have to come off the GPU so a black box can be drawn when a hidden app is in front
+            chain += &format!(",hwdownload,format=bgra,{}", bo);
+            match kind {
+                "qsv" => {
+                    chain += ",format=nv12,hwupload=extra_hw_frames=64,format=qsv";
+                    inputs.extend(sv(&["-init_hw_device", "qsv=qs", "-filter_hw_device", "qs"]));
+                }
+                "cpu" => chain += ",format=yuv420p",
+                _ => chain += ",format=nv12",
+            }
+        } else {
+            match kind {
+                "qsv" => chain += ",hwmap=derive_device=qsv,format=qsv",
+                "cpu" => chain += ",hwdownload,format=bgra,format=yuv420p",
+                _ => {}
+            }
+        }
+        let mut outputs = sv(&["-filter_complex", &format!("{}[v]", chain), "-map", "[v]", "-fps_mode:v", "cfr"]);
+        if !s.audio_device.is_empty() {
+            inputs.extend(sv(&["-rtbufsize", "256M", "-f", "dshow", "-i", &format!("audio={}", s.audio_device)]));
+            outputs.extend(sv(&["-map", "0:a", "-c:a", "aac", "-b:a", "160k", "-af", "aresample=async=1:first_pts=0"]));
+        }
+        Ok((inputs, outputs, note))
+    }
+
+    pub(super) fn grab_screenshot(&self, s: &Settings, out: &str) -> (String, bool) {
+        if self.m.lock().unwrap().conv_cpu {
+            let mons = monitor_rects();
+            let r = mons[if s.monitor >= 0 && (s.monitor as usize) < mons.len() { s.monitor as usize } else { 0 }];
+            return self.run_ff(Duration::from_secs(30), &sv(&["-hide_banner", "-loglevel", "error", "-y", "-f", "gdigrab",
+                "-offset_x", &r[0].to_string(), "-offset_y", &r[1].to_string(), "-video_size", &format!("{}x{}", r[2], r[3]),
+                "-i", "desktop", "-frames:v", "1", out]));
+        }
+        let (src, _) = self.grab_source(s, 30);
+        let chain = format!("{},hwdownload,format=bgra[v]", src);
+        self.run_ff(Duration::from_secs(30), &sv(&["-hide_banner", "-loglevel", "error", "-y", "-init_hw_device", "d3d11va",
+            "-filter_complex", &chain, "-map", "[v]", "-frames:v", "1", out]))
+    }
+}
