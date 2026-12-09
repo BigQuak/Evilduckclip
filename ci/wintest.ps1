@@ -17,6 +17,16 @@ public class W {
  [DllImport("user32.dll", SetLastError=true)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
  [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
  [DllImport("user32.dll")] public static extern bool PeekMessage(out MSG m, IntPtr h, uint a, uint b, uint rm);
+ [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+ [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
+ [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc cb, IntPtr l);
+ [DllImport("user32.dll")] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+ [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr h, out RECT r);
+ public delegate bool EnumProc(IntPtr h, IntPtr l);
+ [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+ public static string Dump(IntPtr h) { var sb = new StringBuilder(); RECT w; GetWindowRect(h, out w); RECT c; GetClientRect(h, out c); POINT p = new POINT(); ClientToScreen(h, ref p); RECT rg; int t = GetWindowRgnBox(h, out rg);
+   sb.AppendFormat("window=({0},{1},{2},{3}) client={4}x{5} clientOrigin=({6},{7}) regionType={8} regionBox=({9},{10},{11},{12})", w.L,w.T,w.R,w.B,c.R-c.L,c.B-c.T,p.X,p.Y,t,rg.L,rg.T,rg.R,rg.B);
+   EnumChildWindows(h, (ch, l) => { RECT r; GetWindowRect(ch, out r); var cn = new StringBuilder(64); GetClassName(ch, cn, 64); sb.AppendFormat("\n   child {0}: ({1},{2},{3},{4})", cn, r.L,r.T,r.R,r.B); return true; }, IntPtr.Zero); return sb.ToString(); }
  [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr h; public uint msg; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; }
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; } }
 "@
@@ -80,6 +90,7 @@ CK "api still answers after minimise" ((Wait-Api 5) -ne $null)
 Shot "03_after_minimise"
 $r = Post "/api/show"; Start-Sleep 2; L "after SHOW:`n$((Wins) -join "`n")"; Shot "04_after_show"
 try { $bm = New-Object System.Drawing.Bitmap (Join-Path $Out "04_after_show.png"); $rw = Get-Process | ? { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "EvilDuckClip" } | Select-Object -First 1; $rc = New-Object W+RECT; [void][W]::GetWindowRect($rw.MainWindowHandle, [ref]$rc); $row = [int](($rc.T + $rc.B) / 2); L ("edge pixels left of window at y=$row (x from window left minus 6): " + ((($rc.L - 6)..($rc.L + 6) | % { $c = $bm.GetPixel($_, $row); "$_=($($c.R),$($c.G),$($c.B))" }) -join " ")); $bm.Dispose() } catch { L "edge probe failed: $_" }
+try { $uw = Get-Process | ? { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "EvilDuckClip" } | Select-Object -First 1; L ("WINDOW GEOMETRY: " + [W]::Dump($uw.MainWindowHandle)) } catch { L "geometry dump failed: $_" }
 $r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after MAX: maximized=$($r.maximized)"; Shot "05_maximised"
 $r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after restore: maximized=$($r.maximized)"; Shot "06_restored"
 
