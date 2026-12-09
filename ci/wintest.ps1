@@ -14,6 +14,10 @@ public class W {
  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte sc, int fl, int ex);
  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+ [DllImport("user32.dll", SetLastError=true)] public static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
+ [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
+ [DllImport("user32.dll")] public static extern bool PeekMessage(out MSG m, IntPtr h, uint a, uint b, uint rm);
+ [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr h; public uint msg; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; }
  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; } }
 "@
 [void][W]::SetProcessDPIAware()
@@ -125,6 +129,15 @@ CK "recording listed" (@($rec | ? { $_.kind -eq "video" }).Count -gt 0)
 $first = $rec | ? { $_.kind -eq "replay" } | Select-Object -First 1
 if ($first) { try { $tr = Post "/api/trim" @{ path = $first.path; start = 1.0; end = 4.0; precise = $false; replace = $false }; CK "trim works" $tr.ok ($tr | ConvertTo-Json -Compress) } catch { CK "trim works" $false "$_" } }
 
+# hotkey diagnosis: does the app really hold Alt+F10, and can synthetic keys reach RegisterHotKey at all?
+$ok = [W]::RegisterHotKey([IntPtr]::Zero, 1, 1, 0x79); $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+CK "app has Alt+F10 registered (others cannot take it)" (-not $ok) "RegisterHotKey from outside returned $ok, GetLastError=$err (1409 means already registered)"
+if ($ok) { [void][W]::UnregisterHotKey([IntPtr]::Zero, 1) }
+$ok2 = [W]::RegisterHotKey([IntPtr]::Zero, 2, 1, 0x76)
+[W]::keybd_event(0x12,0,0,0); [W]::keybd_event(0x76,0,0,0); Start-Sleep -Milliseconds 100; [W]::keybd_event(0x76,0,2,0); [W]::keybd_event(0x12,0,2,0)
+$got = $false; for ($i = 0; $i -lt 30; $i++) { $m = New-Object W+MSG; if ([W]::PeekMessage([ref]$m, [IntPtr]::Zero, 0x312, 0x312, 1)) { $got = $true; break }; Start-Sleep -Milliseconds 100 }
+L "synthetic-key sanity check (own Alt+F7 hotkey, registered=$ok2): WM_HOTKEY received=$got"
+if ($ok2) { [void][W]::UnregisterHotKey([IntPtr]::Zero, 2) }
 # hotkey: Alt+F10 = save replay
 $before = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
 [W]::keybd_event(0x12,0,0,0); [W]::keybd_event(0x79,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event(0x79,0,2,0); [W]::keybd_event(0x12,0,2,0)
