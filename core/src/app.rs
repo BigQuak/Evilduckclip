@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.4";
+pub const VERSION: &str = "4.5";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -144,23 +144,27 @@ pub fn encoder_order() -> &'static [&'static str] {
 fn quality_value(q: &str) -> &'static str {
     match q {
         "medium" => "30",
-        "high" => "26",
-        "ultra" => "19",
-        _ => "23",
+        "high" => "25",
+        "ultra" => "16",
+        _ => "21",
     }
 }
 
 fn cpu_preset(recording: bool) -> &'static str {
-    if recording { "veryfast" } else { "ultrafast" }
+    if recording { "veryfast" } else { "superfast" }
 }
 
 pub fn enc_args(kind: &str, name: &str, s: &Settings, mp4: bool) -> Vec<String> {
     let q = quality_value(&s.quality);
     let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut a = match kind {
-        "nvenc" => v(&["-c:v", name, "-preset", "p4", "-rc", "vbr", "-cq", q, "-b:v", "0", "-forced-idr", "1"]),
-        "amf" => v(&["-c:v", name, "-quality", "balanced", "-rc", "cqp", "-qp_i", q, "-qp_p", q]),
-        "qsv" => v(&["-c:v", name, "-preset", "medium", "-global_quality", q]),
+        "nvenc" => {
+            // p5/p6 + adaptive quantisation: noticeably cleaner detail at the same size, still real-time on any RTX/GTX card
+            let preset = if s.quality == "ultra" { "p6" } else { "p5" };
+            v(&["-c:v", name, "-preset", preset, "-tune", "hq", "-rc", "vbr", "-cq", q, "-b:v", "0", "-spatial-aq", "1", "-aq-strength", "8", "-forced-idr", "1"])
+        }
+        "amf" => v(&["-c:v", name, "-quality", if s.quality == "ultra" || s.quality == "high" { "quality" } else { "balanced" }, "-rc", "cqp", "-qp_i", q, "-qp_p", q]),
+        "qsv" => v(&["-c:v", name, "-preset", if s.quality == "ultra" { "slow" } else { "medium" }, "-global_quality", q]),
         "vaapi" => v(&["-c:v", name, "-rc_mode", "CQP", "-qp", q]),
         _ => {
             if s.codec == "av1" {
@@ -333,6 +337,8 @@ pub struct Inner {
     pub hk_last_at: Option<Instant>,
     pub replay_stop: Option<Done>,
     pub conv_cpu: bool,
+    /// Windows middle step: still Desktop Duplication, but frames are copied to system memory before encoding.
+    pub dd_sys: bool,
     pub restarts: Vec<Instant>,
     pub ffmpeg: String,
     pub has_dd: bool,
@@ -386,7 +392,7 @@ pub fn init_app() -> &'static App {
         t
     };
     let inner = Inner {
-        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, restarts: vec![],
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, restarts: vec![],
         ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
@@ -807,8 +813,15 @@ impl App {
                         .iter()
                         .any(|k| lower.contains(k));
                 if failed_fast && !g.conv_cpu && capture_issue {
-                    g.conv_cpu = true; // switch to the safer (slower) capture path after a quick failure
-                    self.log_line(&format!("{} capture failed, switching to the compatibility path: {}", tag, msg));
+                    // Windows: first try the same fast capture with frames copied to system memory (works when the
+                    // encoder cannot read GPU frames directly); only then drop to slow GDI capture.
+                    if cfg!(windows) && !g.dd_sys && !lower.contains("device creation") {
+                        g.dd_sys = true;
+                        self.log_line(&format!("{} capture failed, retrying with frames copied to system memory: {}", tag, msg));
+                    } else {
+                        g.conv_cpu = true; // switch to the safer (slower) capture path after a quick failure
+                        self.log_line(&format!("{} capture failed, switching to the compatibility path: {}", tag, msg));
+                    }
                 } else if failed_fast {
                     self.log_line(&format!("{} stopped quickly (not a capture problem): {}", tag, msg));
                 }

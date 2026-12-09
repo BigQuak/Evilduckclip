@@ -33,7 +33,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const DATA_DIR_NAME: &str = "EvilDuckClip";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 const MONITORINFOF_PRIMARY: u32 = 1;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
@@ -659,7 +658,8 @@ pub fn reap_strays(_seg_dir: &str) {}
 // ---------------------------------------------------------------- child priority and the kill-on-close job
 
 pub fn nice_child(cmd: &mut Command) {
-    cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+    // normal priority: below-normal let a busy game starve the capture, which showed up as stuttering clips
+    cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
 struct JobHandle(usize);

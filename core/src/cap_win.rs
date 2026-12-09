@@ -80,9 +80,14 @@ impl App {
         let (mut chain, note) = self.grab_source(s, s.fps);
         let mut inputs = sv(&["-init_hw_device", "d3d11va"]);
         let bo = self.blackout_link(s);
-        if !bo.is_empty() {
+        let sys = self.m.lock().unwrap().dd_sys;
+        if !bo.is_empty() || sys {
             // the frames have to come off the GPU so a black box can be drawn when a hidden app is in front
-            chain += &format!(",hwdownload,format=bgra,{}", bo);
+            // (or because the encoder could not take GPU frames directly)
+            chain += ",hwdownload,format=bgra";
+            if !bo.is_empty() {
+                chain += &format!(",{}", bo);
+            }
             match kind {
                 "qsv" => {
                     chain += ",format=nv12,hwupload=extra_hw_frames=64,format=qsv";
