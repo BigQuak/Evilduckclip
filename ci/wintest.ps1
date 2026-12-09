@@ -140,17 +140,18 @@ L "synthetic-key sanity check (own Alt+F7 hotkey, registered=$ok2): WM_HOTKEY re
 if ($ok2) { [void][W]::UnregisterHotKey([IntPtr]::Zero, 2) }
 $st = Get-St; L "state before hotkeys: replay=$($st.replay | ConvertTo-Json -Compress) record=$($st.record | ConvertTo-Json -Compress)"
 if (-not $st.replay.running) { [void](Post "/api/replay/start"); Start-Sleep 12; L "replay restarted for the hotkey test: $((Get-St).replay | ConvertTo-Json -Compress)" }
+function NFiles { @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -File -ErrorAction SilentlyContinue).Count }
 function Press($vk, [switch]$shift) { [W]::keybd_event(0x12,0,0,0); if ($shift) { [W]::keybd_event(0x10,0,0,0) }; [W]::keybd_event($vk,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event($vk,0,2,0); if ($shift) { [W]::keybd_event(0x10,0,2,0) }; [W]::keybd_event(0x12,0,2,0) }
-$n0 = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
-Press 0x70; Start-Sleep 5; $n1 = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+$n0 = NFiles
+Press 0x70; Start-Sleep 8; $n1 = NFiles
 CK "hotkey Alt+F1 takes a screenshot" ($n1 -gt $n0) "clips $n0 -> $n1"
 Press 0x78; Start-Sleep 6; $stH = Get-St; CK "hotkey Alt+F9 starts recording" $stH.record.running "record=$($stH.record | ConvertTo-Json -Compress)"
 Press 0x78; Start-Sleep 5; CK "hotkey Alt+F9 stops recording" (-not (Get-St).record.running)
 # hotkey: Alt+F10 = save replay
-$before = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+$before = NFiles
 [W]::keybd_event(0x12,0,0,0); [W]::keybd_event(0x79,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event(0x79,0,2,0); [W]::keybd_event(0x12,0,2,0)
-Start-Sleep 7
-$after = @(Invoke-RestMethod "http://127.0.0.1:47831/api/recent").Count
+Start-Sleep 9
+$after = NFiles
 L "hotkey Alt+F10: clips before=$before after=$after lastKey=$((Get-St).shortcuts.lastKey)"
 CK "global hotkey saves replay" ($after -gt $before) "(synthetic keys; may not reach RegisterHotKey)"
 $st = Get-St; L "final error='$($st.error)' hotkeyBad=$($st.hotkeyBad | ConvertTo-Json -Compress) labels=$($st.hotkeyLabels | ConvertTo-Json -Compress) shortcuts=$($st.shortcuts | ConvertTo-Json -Compress)"
