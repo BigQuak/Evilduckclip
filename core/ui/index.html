@@ -239,6 +239,10 @@ input[type=range]{width:100%;accent-color:var(--accent);color-scheme:dark;height
 /* footer */
 footer{flex:none;display:flex;align-items:center;gap:18px;margin-top:14px;font-size:12px;color:var(--dim)}
 footer .grow{flex:1}
+footer .upd{font-size:11.5px;padding:3px 10px;border-radius:999px;border:1px solid var(--line,#444);background:transparent;color:var(--dim);cursor:pointer}
+footer .upd:hover{color:#fff;border-color:#e23a3a}
+footer .upd.go{background:#e23a3a;border-color:#e23a3a;color:#fff;font-weight:600}
+footer .upd:disabled{opacity:.7;cursor:default}
 footer .keys{display:flex;gap:16px;align-items:center}
 footer .keys span{display:flex;gap:6px;align-items:center}
 .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);display:inline-block;margin-right:6px}
@@ -436,6 +440,7 @@ footer .keys span{display:flex;gap:6px;align-items:center}
 
   <footer>
     <span id="footEnc"><i class="dot warn"></i>Detecting encoders...</span>
+    <button id="updBtn" class="upd" title="Check GitHub for a newer build">Check for updates</button>
     <span class="grow"></span>
     <span class="keys"><span><kbd id="fSave">Alt+F10</kbd> save replay</span><span><kbd id="fReplay">Alt+Shift+F10</kbd> replay on/off</span><span><kbd id="fRec">Alt+F9</kbd> record</span><span><kbd id="fShot">Alt+F1</kbd> screenshot</span></span>
   </footer>
@@ -995,6 +1000,23 @@ window.addEventListener("keydown", e => {
 });
 
 refresh(); loadAudio(false); loadRecent(true);
+let updTimer = null;
+function renderUpd(u){
+  const b = $("#updBtn"); if(!b) return;
+  b.classList.toggle("go", u.state==="available");
+  b.disabled = ["checking","downloading","restarting"].includes(u.state);
+  const t = {idle:"Check for updates", checking:"Checking...", uptodate:"Up to date \u2713", available:"Update to build "+u.latest,
+    downloading:"Downloading...", restarting:"Restarting...", error:(u.msg||"Update failed")+" (retry)"}[u.state] || "Check for updates";
+  b.textContent = t; b.title = u.msg || "";
+  b.dataset.state = u.state;
+  clearTimeout(updTimer);
+  if(["checking","downloading","restarting"].includes(u.state)) updTimer = setTimeout(()=>api("/api/update").then(renderUpd).catch(()=>{ if(u.state==="restarting") b.textContent="Restarting..."; }), 700);
+}
+$("#updBtn").addEventListener("click", ()=>{
+  const st = $("#updBtn").dataset.state;
+  api(st==="available" ? "/api/update/apply" : "/api/update/check", {}).then(renderUpd).catch(()=>{});
+});
+api("/api/update/check", {}).then(renderUpd).catch(()=>{});
 setInterval(()=>{ if(!document.hidden) refresh(); }, 1000);
 setInterval(()=>{ if(!document.hidden) loadRecent(false); }, 5000);
 document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) refresh(); });

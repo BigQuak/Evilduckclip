@@ -264,6 +264,15 @@ fn handle(mut s: TcpStream) {
             a.set_err("");
             json_resp(&mut s, &state());
         }
+        "/api/update" => json_resp(&mut s, &crate::update::status()),
+        "/api/update/check" => {
+            crate::update::check();
+            json_resp(&mut s, &crate::update::status());
+        }
+        "/api/update/apply" => {
+            crate::update::apply();
+            json_resp(&mut s, &crate::update::status());
+        }
         "/api/install-ffmpeg" => {
             a.install_ffmpeg();
             json_resp(&mut s, &state());

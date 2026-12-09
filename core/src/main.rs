@@ -5,6 +5,7 @@ mod clip;
 mod hk;
 mod http;
 mod keys;
+mod update;
 #[cfg(unix)]
 mod plat;
 #[cfg(windows)]
@@ -29,6 +30,12 @@ use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::var("EDC_DELAY").is_ok() {
+        // started by the updater: let the old copy finish exiting first
+        std::env::remove_var("EDC_DELAY");
+        std::thread::sleep(Duration::from_millis(1800));
+    }
+    update::cleanup();
     if args.len() >= 2 && args[0] == "--do" {
         let ok = http::client("POST", &format!("/api/do?a={}", args[1]), Duration::from_secs(5)).is_some();
         if !ok {

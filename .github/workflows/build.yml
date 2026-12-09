@@ -10,6 +10,9 @@ on:
 permissions:
   contents: write
 
+env:
+  EDC_BUILD: ${{ github.run_number }}
+
 jobs:
   windows:
     runs-on: windows-latest
