@@ -6,7 +6,7 @@ use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::platform::windows::WindowExtWindows;
 use tao::window::{ResizeDirection, WindowBuilder};
-use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE};
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, CreateRoundRectRgn, SetWindowRgn};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect, IsZoomed};
@@ -119,9 +119,15 @@ pub fn run(url: &str, w: i32, h: i32) -> ! {
     };
     let hwnd = window.hwnd();
     unsafe {
-        let pref: u32 = DWMWCP_ROUND as u32; // rounded corners on Windows 11 (ignored on 10)
-        DwmSetWindowAttribute(hwnd as *mut std::ffi::c_void, DWMWA_WINDOW_CORNER_PREFERENCE as u32,
-            &pref as *const u32 as *const std::ffi::c_void, 4);
+        let h = hwnd as *mut std::ffi::c_void;
+        // We round the corners ourselves (SetWindowRgn), so DWM must not draw its own frame:
+        // that frame was the thin dark/transparent line visible just outside the app.
+        let pref: u32 = 1; // DWMWCP_DONOTROUND
+        DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const u32 as *const std::ffi::c_void, 4);
+        let none: u32 = 0xFFFFFFFE; // DWMWA_COLOR_NONE
+        DwmSetWindowAttribute(h, 34, &none as *const u32 as *const std::ffi::c_void, 4); // DWMWA_BORDER_COLOR
+        let off: u32 = 1; // DWMNCRP_DISABLED: no non-client frame or shadow
+        DwmSetWindowAttribute(h, 2, &off as *const u32 as *const std::ffi::c_void, 4); // DWMWA_NCRENDERING_POLICY
     }
     round_corners(hwnd);
 

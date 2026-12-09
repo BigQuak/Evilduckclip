@@ -79,6 +79,7 @@ CK "minimise keeps app alive" (-not $proc.HasExited)
 CK "api still answers after minimise" ((Wait-Api 5) -ne $null)
 Shot "03_after_minimise"
 $r = Post "/api/show"; Start-Sleep 2; L "after SHOW:`n$((Wins) -join "`n")"; Shot "04_after_show"
+try { $bm = New-Object System.Drawing.Bitmap (Join-Path $Out "04_after_show.png"); $rw = Get-Process | ? { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq "EvilDuckClip" } | Select-Object -First 1; $rc = New-Object W+RECT; [void][W]::GetWindowRect($rw.MainWindowHandle, [ref]$rc); $row = [int](($rc.T + $rc.B) / 2); L ("edge pixels left of window at y=$row (x from window left minus 6): " + ((($rc.L - 6)..($rc.L + 6) | % { $c = $bm.GetPixel($_, $row); "$_=($($c.R),$($c.G),$($c.B))" }) -join " ")); $bm.Dispose() } catch { L "edge probe failed: $_" }
 $r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after MAX: maximized=$($r.maximized)"; Shot "05_maximised"
 $r = Post "/api/window" @{ action = "max" }; Start-Sleep 2; L "after restore: maximized=$($r.maximized)"; Shot "06_restored"
 
