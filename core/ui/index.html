@@ -642,7 +642,7 @@ function render(s){
   $("#chipReplay").hidden = !s.replay.running;
   const encTxt = s.detecting ? "Detecting encoders..." : (s.encoder ? (ENC_PRETTY[s.encoder]||s.encoder) : (s.ffmpeg ? "No working encoder for these settings" : "ffmpeg not found"));
   $("#encLine").textContent = encTxt;
-  $("#footEnc").innerHTML = '<i class="dot '+((s.encoder&&!s.detecting)?"":"warn")+'"></i>'+(s.detecting?"Detecting encoders...":("Encoder: "+encTxt))+(s.captureMode?' &nbsp;&middot;&nbsp; Capture: '+(s.captureMode.indexOf("slow")===0?'<b style="color:#ff8a3d" title="The fast screen capture failed, so a slower fallback is in use. It is retried automatically after a few minutes.">'+s.captureMode+'</b>':s.captureMode):'')+' &nbsp;&middot;&nbsp; v'+s.version;
+  $("#footEnc").innerHTML = '<i class="dot '+((s.encoder&&!s.detecting)?"":"warn")+'"></i>'+(s.detecting?"Detecting encoders...":("Encoder: "+encTxt))+(s.perfNote?' &nbsp;&middot;&nbsp; <b style="color:#ff8a3d" title="Frames were being dropped, so the load was lowered for this run. Restart the app to reset.">'+s.perfNote+'</b>':'')+(s.captureMode?' &nbsp;&middot;&nbsp; Capture: '+(s.captureMode.indexOf("slow")===0?'<b style="color:#ff8a3d" title="The fast screen capture failed, so a slower fallback is in use. It is retried automatically after a few minutes.">'+s.captureMode+'</b>':s.captureMode):'')+' &nbsp;&middot;&nbsp; v'+s.version;
 
   // banners
   const ban = $("#banner"), bb = $("#bannerBtn");

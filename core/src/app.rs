@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.7";
+pub const VERSION: &str = "4.8";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -156,6 +156,12 @@ fn preset_mbps(q: &str, custom: i64) -> f64 {
         "custom" => custom as f64,
         _ => 33.0,
     }
+}
+
+/// Height in pixels of the selected display.
+fn screen_height(s: &Settings) -> i32 {
+    let mons = monitor_rects();
+    mons.get(s.monitor.max(0) as usize).or_else(|| mons.first()).map(|r| r[3]).unwrap_or(1080)
 }
 
 pub fn res_height(s: &Settings) -> Option<i64> {
@@ -385,6 +391,39 @@ pub struct Session {
     pub stopping: AtomicBool,
     pub stalled: AtomicBool,
     pub out_path: String,
+    pub perf: Mutex<Perf>,
+}
+
+/// Rolling check of ffmpeg's own progress lines: are frames being dropped or is the encoder behind real time?
+pub struct Perf {
+    pub last: Instant,
+    pub prev: Option<(i64, i64, i64)>, // frame, dup, drop
+    pub hits: u32,
+}
+
+impl Perf {
+    pub fn new() -> Mutex<Perf> {
+        Mutex::new(Perf { last: Instant::now(), prev: None, hits: 0 })
+    }
+}
+
+/// (frame, dup, drop, speed) from the last progress line in the tail of ffmpeg's log.
+fn parse_stats(path: &str) -> Option<(i64, i64, i64, f64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(4096))).ok()?;
+    let mut b = Vec::new();
+    f.read_to_end(&mut b).ok()?;
+    let txt = String::from_utf8_lossy(&b).to_string();
+    let line = txt.split(|c| c == '\r' || c == '\n').filter(|l| l.contains("frame=") && l.contains("speed=")).last()?.to_string();
+    let num = |key: &str| -> Option<f64> {
+        let i = line.find(key)? + key.len();
+        let rest = line[i..].trim_start();
+        let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(rest.len());
+        rest[..end].parse().ok()
+    };
+    Some((num("frame=")? as i64, num("dup=").unwrap_or(0.0) as i64, num("drop=").unwrap_or(0.0) as i64, num("speed=").unwrap_or(1.0)))
 }
 
 #[derive(Serialize, Clone, Default)]
@@ -401,6 +440,11 @@ pub struct Inner {
     pub conv_cpu: bool,
     /// Windows middle step: still Desktop Duplication, but frames are copied to system memory before encoding.
     pub dd_sys: bool,
+    /// Automatic safety net: lowered frame rate / output height for this run when the PC could not keep up.
+    pub perf_fps: i64,
+    pub perf_h: i64,
+    pub perf_note: String,
+    pub perf_at: Option<Instant>,
     /// When the fallback flags were set; they expire so one hiccup does not leave the app on slow capture for good.
     pub conv_at: Option<Instant>,
     pub cap_mode: String,
@@ -457,7 +501,7 @@ pub fn init_app() -> &'static App {
         t
     };
     let inner = Inner {
-        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, conv_at: None, cap_mode: String::new(), restarts: vec![],
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
         ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
@@ -826,7 +870,14 @@ impl App {
     fn snapshot(&self) -> Result<Settings, String> {
         let g = self.m.lock().unwrap();
         self.ready(&g)?;
-        Ok(g.settings.clone())
+        let mut s = g.settings.clone();
+        if g.perf_fps > 0 && s.fps > g.perf_fps {
+            s.fps = g.perf_fps;
+        }
+        if g.perf_h > 0 && res_height(&s).map_or(true, |h| h > g.perf_h) {
+            s.resolution = g.perf_h.to_string();
+        }
+        Ok(s)
     }
 
     fn segments_ready(&self) -> bool {
@@ -862,6 +913,74 @@ impl App {
                 s.stalled.store(true, Ordering::SeqCst);
                 s.p.kill();
                 s.p.wait_done(Duration::from_millis(300));
+            }
+            // performance watchdog: dropped frames or an encoder that is behind real time -> lower the load automatically
+            if !s.stopping.load(Ordering::SeqCst) && !s.p.exited() && s.started.elapsed() > Duration::from_secs(6) {
+                let degrade = {
+                    let mut pf = s.perf.lock().unwrap();
+                    let mut d = false;
+                    if pf.last.elapsed() >= Duration::from_secs(4) && g.perf_at.map_or(true, |t| t.elapsed() > Duration::from_secs(30)) {
+                        pf.last = Instant::now();
+                        if let Some((fr, dup, drop, speed)) = parse_stats(&s.p.log) {
+                            let behind = match pf.prev {
+                                Some((pfr, pdup, pdrop)) if fr > pfr => {
+                                    let df = (fr - pfr) as f64;
+                                    let bad = (drop - pdrop) as f64 + if g.conv_cpu { (dup - pdup) as f64 } else { 0.0 };
+                                    speed < 0.93 || bad / df > 0.08
+                                }
+                                _ => speed < 0.6, // first sample after (re)start is noisy: only a clearly severe lag counts
+                            };
+                            pf.prev = Some((fr, dup, drop));
+                            pf.hits = if behind { pf.hits + 1 } else { 0 };
+                            // far behind real time: act at once; slightly behind: only if it persists
+                            if pf.hits >= 3 || (behind && speed < 0.6) {
+                                pf.hits = 0;
+                                d = true;
+                            }
+                        }
+                    }
+                    d
+                };
+                if degrade {
+                    let eff_fps = if g.perf_fps > 0 { g.perf_fps } else { g.settings.fps };
+                    let note = if eff_fps > 30 {
+                        g.perf_fps = 30;
+                        Some("frame rate lowered to 30 fps".to_string())
+                    } else if (g.perf_h == 0 || g.perf_h > 1080) && screen_height(&g.settings) > 1100 {
+                        g.perf_h = 1080;
+                        Some("resolution lowered to 1080p".to_string())
+                    } else if g.perf_h == 0 || g.perf_h > 720 {
+                        g.perf_h = 720;
+                        Some("resolution lowered to 720p".to_string())
+                    } else {
+                        None
+                    };
+                    match note {
+                        Some(n) => {
+                            g.perf_at = Some(Instant::now());
+                            g.perf_note = format!("Auto-lowered: {}", n);
+                            self.log_line(&format!("{} could not keep up (dropped frames / encoder behind), {}", tag, n));
+                            g.toast = Toast { id: g.toast.id + 1, text: format!("Your PC could not keep up, {}", n), kind: "err".into() };
+                            if tag == "replay" {
+                                s.p.kill();
+                                g.replay = None;
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(1200));
+                                    if let Err(e) = app().start_replay() {
+                                        app().set_err(&e);
+                                    }
+                                });
+                                continue;
+                            }
+                        }
+                        None => {
+                            if g.perf_note != "Dropping frames even at 720p: lower the quality or close other programs" {
+                                g.perf_note = "Dropping frames even at 720p: lower the quality or close other programs".into();
+                                self.log_line(&format!("{} still dropping frames at the lowest automatic setting", tag));
+                            }
+                        }
+                    }
+                }
             }
             if s.p.exited() && !s.stopping.load(Ordering::SeqCst) {
                 let mut msg = tail_log(&s.p.log);
@@ -936,7 +1055,7 @@ impl App {
                 return Err(e);
             }
         };
-        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-y"]);
+        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-stats", "-stats_period", "5", "-y"]);
         args.extend(inp);
         args.extend(outs);
         args.extend(enc_args(&kind, &name, &s, true));
@@ -944,7 +1063,7 @@ impl App {
         let p = self.start_ff("record", &args, &dir, ws)?;
         {
             let mut g = self.m.lock().unwrap();
-            g.record = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: out }));
+            g.record = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: out, perf: Perf::new() }));
             g.last_err.clear();
         }
         self.notify("rec", &with_note("Recording started", &note));
@@ -999,7 +1118,7 @@ impl App {
                 return Err(e);
             }
         };
-        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-y"]);
+        let mut args = sv(&["-hide_banner", "-loglevel", "error", "-stats", "-stats_period", "5", "-y"]);
         args.extend(inp);
         args.extend(outs);
         args.extend(enc_args(&kind, &name, &s, false));
@@ -1008,7 +1127,7 @@ impl App {
         let p = self.start_ff("replay", &args, &self.seg_dir, ws)?;
         {
             let mut g = self.m.lock().unwrap();
-            g.replay = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: String::new() }));
+            g.replay = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: String::new(), perf: Perf::new() }));
             g.last_err.clear();
         }
         self.notify("rec", &with_note("Instant Replay is on", &note));
@@ -1569,7 +1688,9 @@ fn even(n: i32) -> i32 {
 
 pub fn tail_log(path: &str) -> String {
     let Ok(b) = fs::read(path) else { return String::new() };
-    let s = String::from_utf8_lossy(&b).trim().to_string();
+    let raw = String::from_utf8_lossy(&b).to_string();
+    // progress lines are not error messages
+    let s = raw.split(|c| c == '\r' || c == '\n').filter(|l| !(l.contains("frame=") && l.contains("speed="))).collect::<Vec<_>>().join("\n").trim().to_string();
     if s.len() > 700 {
         let mut i = s.len() - 700;
         while !s.is_char_boundary(i) {
