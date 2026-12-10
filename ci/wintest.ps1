@@ -165,12 +165,14 @@ $st = Get-St; L "state before hotkeys: replay=$($st.replay | ConvertTo-Json -Com
 if (-not $st.replay.running) { [void](Post "/api/replay/start"); Start-Sleep 12; L "replay restarted for the hotkey test: $((Get-St).replay | ConvertTo-Json -Compress)" }
 function NFiles { @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -File -ErrorAction SilentlyContinue).Count }
 function Press($vk, [switch]$shift) { [W]::keybd_event(0x12,0,0,0); if ($shift) { [W]::keybd_event(0x10,0,0,0) }; [W]::keybd_event($vk,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event($vk,0,2,0); if ($shift) { [W]::keybd_event(0x10,0,2,0) }; [W]::keybd_event(0x12,0,2,0) }
+for ($i = 0; $i -lt 30 -and -not (Get-St).replay.running; $i++) { Start-Sleep 1 }
 $n0 = NFiles
 Press 0x70; Start-Sleep 8; $n1 = NFiles
 CK "hotkey Alt+F1 takes a screenshot" ($n1 -gt $n0) "clips $n0 -> $n1"
 Press 0x78; Start-Sleep 6; $stH = Get-St; CK "hotkey Alt+F9 starts recording" $stH.record.running "record=$($stH.record | ConvertTo-Json -Compress)"
 Press 0x78; Start-Sleep 5; CK "hotkey Alt+F9 stops recording" (-not (Get-St).record.running)
 # hotkey: Alt+F10 = save replay
+for ($i = 0; $i -lt 30 -and -not (Get-St).replay.running; $i++) { Start-Sleep 1 }; Start-Sleep 6
 $before = NFiles
 [W]::keybd_event(0x12,0,0,0); [W]::keybd_event(0x79,0,0,0); Start-Sleep -Milliseconds 150; [W]::keybd_event(0x79,0,2,0); [W]::keybd_event(0x12,0,2,0)
 Start-Sleep 9

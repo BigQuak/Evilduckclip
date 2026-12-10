@@ -919,7 +919,7 @@ impl App {
                 let degrade = {
                     let mut pf = s.perf.lock().unwrap();
                     let mut d = false;
-                    if pf.last.elapsed() >= Duration::from_secs(4) && g.perf_at.map_or(true, |t| t.elapsed() > Duration::from_secs(30)) {
+                    if pf.last.elapsed() >= Duration::from_secs(4) && g.perf_at.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
                         pf.last = Instant::now();
                         if let Some((fr, dup, drop, speed)) = parse_stats(&s.p.log) {
                             let behind = match pf.prev {
@@ -942,7 +942,10 @@ impl App {
                     d
                 };
                 if degrade {
-                    let eff_fps = if g.perf_fps > 0 { g.perf_fps } else { g.settings.fps };
+                    let mut eff_fps = if g.perf_fps > 0 { g.perf_fps } else { g.settings.fps };
+                    if g.conv_cpu && cfg!(windows) {
+                        eff_fps = eff_fps.min(30); // the compatibility capture is already limited to 30 fps
+                    }
                     let note = if eff_fps > 30 {
                         g.perf_fps = 30;
                         Some("frame rate lowered to 30 fps".to_string())
