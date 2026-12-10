@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.6";
+pub const VERSION: &str = "4.7";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -47,6 +47,8 @@ pub struct Settings {
     pub quality: String,
     /// Target video bitrate in Mbps (1080p60 reference) used when quality is "custom".
     pub bitrate: i64,
+    /// Output height cap: "native", "720", "1080", "1440" or "2160". Never scales up.
+    pub resolution: String,
     pub encoder: String,
     pub replay_seconds: i64,
     pub monitor: i64,
@@ -68,7 +70,7 @@ pub struct Settings {
 
 pub fn default_settings() -> Settings {
     Settings {
-        fps: 60, codec: "h264".into(), quality: "very_high".into(), bitrate: 33, encoder: "auto".into(), replay_seconds: 60,
+        fps: 60, codec: "h264".into(), quality: "very_high".into(), bitrate: 33, resolution: "native".into(), encoder: "auto".into(), replay_seconds: 60,
         monitor: 0, cursor: true, sounds: true, hotkeys: "auto".into(), app_folders: true, capture: "screen".into(),
         output_dir: home().join("Videos").join("EvilDuckClip").to_string_lossy().to_string(),
         ..Default::default()
@@ -99,6 +101,7 @@ pub fn sanitize(mut s: Settings, monitors: usize) -> Settings {
     if s.fps < 15 || s.fps > 240 { s.fps = d.fps; }
     if !one_of(&s.codec, &["h264", "hevc", "av1"]) { s.codec = d.codec.clone(); }
     if !one_of(&s.quality, &["medium", "high", "very_high", "ultra", "custom"]) { s.quality = d.quality.clone(); }
+    if !one_of(&s.resolution, &["native", "720", "1080", "1440", "2160"]) { s.resolution = d.resolution.clone(); }
     if s.bitrate < 2 || s.bitrate > 300 { s.bitrate = d.bitrate; }
     if !one_of(&s.encoder, &["auto", "nvenc", "amf", "qsv", "vaapi", "cpu"]) { s.encoder = d.encoder.clone(); }
     if s.replay_seconds < 10 || s.replay_seconds > 3600 { s.replay_seconds = d.replay_seconds; }
@@ -155,12 +158,37 @@ fn preset_mbps(q: &str, custom: i64) -> f64 {
     }
 }
 
+pub fn res_height(s: &Settings) -> Option<i64> {
+    s.resolution.parse::<i64>().ok().filter(|h| *h >= 240)
+}
+
+/// ffmpeg `scale` filter that shrinks to the chosen height (keeping the aspect ratio, even sizes) and never enlarges.
+pub fn scale_filter(s: &Settings) -> Option<String> {
+    let h = res_height(s)?;
+    Some(format!("scale=w='trunc(min(1,{h}/ih)*iw/2)*2':h='trunc(min(ih,{h})/2)*2':flags=lanczos", h = h))
+}
+
+/// Same for scale_vaapi (GPU scaling).
+pub fn scale_vaapi_args(s: &Settings) -> String {
+    match res_height(s) {
+        Some(h) => format!("w='trunc(min(1,{h}/ih)*iw/2)*2':h='trunc(min(ih,{h})/2)*2':", h = h),
+        None => String::new(),
+    }
+}
+
 /// Target bitrate in Mbps, scaled for the actual screen size, frame rate and codec.
 pub fn target_mbps(s: &Settings) -> f64 {
     let base = preset_mbps(&s.quality, s.bitrate);
     let mons = monitor_rects();
     let r = mons.get(s.monitor.max(0) as usize).or_else(|| mons.first()).copied().unwrap_or([0, 0, 1920, 1080]);
-    let px = (r[2].max(320) as f64) * (r[3].max(240) as f64);
+    let (mut ow, mut oh) = (r[2].max(320) as f64, r[3].max(240) as f64);
+    if let Some(cap) = res_height(s) {
+        if oh > cap as f64 {
+            ow = ow * cap as f64 / oh;
+            oh = cap as f64;
+        }
+    }
+    let px = ow * oh;
     let size = (px / (1920.0 * 1080.0)).powf(0.85).clamp(0.4, 4.0);
     let fps = (s.fps.max(15) as f64 / 60.0).powf(0.7);
     let codec = match s.codec.as_str() { "hevc" => 0.7, "av1" => 0.6, _ => 1.0 };

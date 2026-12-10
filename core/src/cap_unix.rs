@@ -86,13 +86,19 @@ impl App {
         if !bo.is_empty() {
             pre += &format!("{},", bo);
         }
+        let sc = scale_filter(s);
+        if let Some(f) = &sc {
+            if kind != "vaapi" || self.m.lock().unwrap().conv_cpu {
+                pre += &format!("{},", f);
+            }
+        }
         match kind {
             "vaapi" => {
                 let conv = self.m.lock().unwrap().conv_cpu;
                 if conv {
                     outputs.extend(sv(&["-vf", &format!("{}format=nv12,hwupload", pre)]));
                 } else {
-                    outputs.extend(sv(&["-vf", &format!("{}hwupload,scale_vaapi=format=nv12", pre)]));
+                    outputs.extend(sv(&["-vf", &format!("{}hwupload,scale_vaapi={}format=nv12", pre, scale_vaapi_args(s))]));
                 }
             }
             "cpu" => outputs.extend(sv(&["-vf", &format!("{}format=yuv420p", pre)])),

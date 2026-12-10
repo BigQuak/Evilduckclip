@@ -391,6 +391,7 @@ footer .keys span{display:flex;gap:6px;align-items:center}
         <div class="hknote" id="capNote" style="margin:-4px 0 12px"></div>
         <div class="row"><label>Quality</label><div class="seg" id="segQuality"></div></div>
         <div class="row" id="rowBitrate" style="display:none"><label>Bitrate <span id="bitOut" style="color:var(--dim)"></span></label><input type="range" id="rngBitrate" min="5" max="150" step="1" style="width:100%"></div>
+        <div class="row"><label>Resolution</label><div class="seg" id="segRes"></div></div>
         <div class="hknote" id="qNote" style="margin:-4px 0 12px"></div>
         <div class="row"><label>Frame rate</label><div class="seg" id="segFps"></div></div>
         <div class="row"><label>Codec</label><div class="seg" id="segCodec"></div></div>
@@ -455,6 +456,7 @@ const $ = s => document.querySelector(s);
 const LENS = [30, 60, 120, 300, 600];
 const LENLAB = {30:"30s",60:"1m",120:"2m",300:"5m",600:"10m"};
 const CAPTURE = [["screen","Whole display"],["game","Game only"]];
+const RES = [["native","Native"],["1080","1080p"],["1440","1440p"],["2160","4K"]];
 const QUALITY = [["medium","Medium"],["high","High"],["very_high","Very high"],["ultra","Ultra"],["custom","Custom"]];
 const FPS = [[30,"30"],[60,"60"],[120,"120"]];
 const CODEC = [["h264","H.264"],["hevc","HEVC"],["av1","AV1"]];
@@ -530,6 +532,7 @@ function renderSettings(s){
   const st = s.settings;
   const avail = new Set(s.available || []);
   const known = !s.detecting && avail.size > 0;
+  document.querySelectorAll("#segRes button").forEach(b=>b.classList.toggle("on", b.dataset.val===st.resolution));
   document.querySelectorAll("#segQuality button").forEach(b=>b.classList.toggle("on", b.dataset.val===st.quality));
   { const cu = st.quality==="custom"; $("#rowBitrate").style.display = cu ? "" : "none";
     const rg = $("#rngBitrate"); if(document.activeElement!==rg) rg.value = st.bitrate||33;
@@ -690,6 +693,7 @@ function render(s){
 
 function buildAll(){
   buildSeg($("#segQuality"), QUALITY, "quality");
+  buildSeg($("#segRes"), RES, "resolution");
   buildSeg($("#segFps"), FPS, "fps");
   buildSeg($("#segCodec"), CODEC, "codec");
   buildSeg($("#segCapture"), CAPTURE, "capture");

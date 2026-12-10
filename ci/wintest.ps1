@@ -137,6 +137,17 @@ $r = Post "/api/record/stop"; Start-Sleep 5; $st = Get-St; CK "recording stops" 
 $rec = Invoke-RestMethod "http://127.0.0.1:47831/api/recent"
 CK "recording listed" (@($rec | ? { $_.kind -eq "video" }).Count -gt 0)
 
+# resolution selector: 720 must give a 720-high clip even on this 768-high screen
+try {
+  $cur = (Get-St).settings; $cur.resolution = "720"; [void](Post "/api/settings" $cur)
+  $before = @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter *.mp4).Count
+  [void](Post "/api/record/start"); Start-Sleep 7; [void](Post "/api/record/stop"); Start-Sleep 5
+  $new = Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter *.mp4 | Sort-Object LastWriteTime | Select-Object -Last 1
+  $ffp = Join-Path (Split-Path (Get-St).ffmpegPath) "ffprobe.exe"
+  $dim = & $ffp -v error -select_streams v:0 -show_entries stream=width,height -of csv=p=0 $new.FullName 2>&1 | Out-String
+  CK "resolution selector scales the clip to 720p" ($dim.Trim() -match ",720$") "got '$($dim.Trim())' mode=$((Get-St).captureMode)"
+  $cur.resolution = "native"; [void](Post "/api/settings" $cur)
+} catch { CK "resolution selector scales the clip to 720p" $false "$_" }
 # trim
 $first = $rec | ? { $_.kind -eq "replay" } | Select-Object -First 1
 if ($first) { try { $tr = Post "/api/trim" @{ path = $first.path; start = 1.0; end = 4.0; precise = $false; replace = $false }; CK "trim works" $tr.ok ($tr | ConvertTo-Json -Compress) } catch { CK "trim works" $false "$_" } }

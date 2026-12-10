@@ -64,6 +64,9 @@ impl App {
         if !bo.is_empty() {
             chain += &format!("format=bgra,{},", bo);
         }
+        if let Some(sc) = scale_filter(s) {
+            chain += &format!("{},", sc);
+        }
         chain += if kind == "cpu" { "format=yuv420p" } else { "format=nv12" };
         let mut outputs = sv(&["-filter_complex", &format!("{}[v]", chain), "-map", "[v]", "-fps_mode:v", "cfr"]);
         if !s.audio_device.is_empty() {
@@ -89,13 +92,23 @@ impl App {
         let (mut chain, note) = self.grab_source(s, s.fps);
         let mut inputs = sv(&["-init_hw_device", "d3d11va"]);
         let bo = self.blackout_link(s);
-        let sys = self.m.lock().unwrap().dd_sys;
+        let scaled = scale_filter(s);
+        let sys = self.m.lock().unwrap().dd_sys || scaled.is_some();
+        if scaled.is_some() {
+            let mut g = self.m.lock().unwrap();
+            if g.cap_mode == "GPU" {
+                g.cap_mode = "GPU (scaled)".into();
+            }
+        }
         if !bo.is_empty() || sys {
             // the frames have to come off the GPU so a black box can be drawn when a hidden app is in front
             // (or because the encoder could not take GPU frames directly)
             chain += ",hwdownload,format=bgra";
             if !bo.is_empty() {
                 chain += &format!(",{}", bo);
+            }
+            if let Some(sc) = &scaled {
+                chain += &format!(",{}", sc);
             }
             match kind {
                 "qsv" => {
