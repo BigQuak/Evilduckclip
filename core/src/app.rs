@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.5";
+pub const VERSION: &str = "4.6";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -45,6 +45,8 @@ pub struct Settings {
     pub fps: i64,
     pub codec: String,
     pub quality: String,
+    /// Target video bitrate in Mbps (1080p60 reference) used when quality is "custom".
+    pub bitrate: i64,
     pub encoder: String,
     pub replay_seconds: i64,
     pub monitor: i64,
@@ -66,7 +68,7 @@ pub struct Settings {
 
 pub fn default_settings() -> Settings {
     Settings {
-        fps: 60, codec: "h264".into(), quality: "very_high".into(), encoder: "auto".into(), replay_seconds: 60,
+        fps: 60, codec: "h264".into(), quality: "very_high".into(), bitrate: 33, encoder: "auto".into(), replay_seconds: 60,
         monitor: 0, cursor: true, sounds: true, hotkeys: "auto".into(), app_folders: true, capture: "screen".into(),
         output_dir: home().join("Videos").join("EvilDuckClip").to_string_lossy().to_string(),
         ..Default::default()
@@ -96,7 +98,8 @@ pub fn sanitize(mut s: Settings, monitors: usize) -> Settings {
     let d = default_settings();
     if s.fps < 15 || s.fps > 240 { s.fps = d.fps; }
     if !one_of(&s.codec, &["h264", "hevc", "av1"]) { s.codec = d.codec.clone(); }
-    if !one_of(&s.quality, &["medium", "high", "very_high", "ultra"]) { s.quality = d.quality.clone(); }
+    if !one_of(&s.quality, &["medium", "high", "very_high", "ultra", "custom"]) { s.quality = d.quality.clone(); }
+    if s.bitrate < 2 || s.bitrate > 300 { s.bitrate = d.bitrate; }
     if !one_of(&s.encoder, &["auto", "nvenc", "amf", "qsv", "vaapi", "cpu"]) { s.encoder = d.encoder.clone(); }
     if s.replay_seconds < 10 || s.replay_seconds > 3600 { s.replay_seconds = d.replay_seconds; }
     if s.monitor < 0 || s.monitor as usize >= monitors { s.monitor = 0; }
@@ -141,12 +144,40 @@ pub fn encoder_order() -> &'static [&'static str] {
     &["nvenc", "amf", "qsv", "cpu"]
 }
 
-fn quality_value(q: &str) -> &'static str {
+/// Reference bitrates (Mbps) for 1080p at 60 fps with H.264. "Very high" is 33 Mbps, the same as NVIDIA ShadowPlay's usual maximum.
+fn preset_mbps(q: &str, custom: i64) -> f64 {
     match q {
-        "medium" => "30",
-        "high" => "25",
-        "ultra" => "16",
-        _ => "21",
+        "medium" => 12.0,
+        "high" => 20.0,
+        "ultra" => 50.0,
+        "custom" => custom as f64,
+        _ => 33.0,
+    }
+}
+
+/// Target bitrate in Mbps, scaled for the actual screen size, frame rate and codec.
+pub fn target_mbps(s: &Settings) -> f64 {
+    let base = preset_mbps(&s.quality, s.bitrate);
+    let mons = monitor_rects();
+    let r = mons.get(s.monitor.max(0) as usize).or_else(|| mons.first()).copied().unwrap_or([0, 0, 1920, 1080]);
+    let px = (r[2].max(320) as f64) * (r[3].max(240) as f64);
+    let size = (px / (1920.0 * 1080.0)).powf(0.85).clamp(0.4, 4.0);
+    let fps = (s.fps.max(15) as f64 / 60.0).powf(0.7);
+    let codec = match s.codec.as_str() { "hevc" => 0.7, "av1" => 0.6, _ => 1.0 };
+    let scale = if s.quality == "custom" { 1.0 } else { size * fps * codec };
+    // a custom bitrate is used as typed (only the codec saving is not applied: the person chose the number)
+    (base * scale).clamp(2.0, 400.0)
+}
+
+/// Quantiser for encoders that are driven by quality rather than bitrate (VAAPI, software), from the bitrate target.
+fn quality_qp(s: &Settings) -> &'static str {
+    let m = target_mbps(s) / (preset_mbps("very_high", 0) * 1.0).max(1.0);
+    match m {
+        x if x < 0.45 => "30",
+        x if x < 0.7 => "26",
+        x if x < 1.2 => "21",
+        x if x < 1.8 => "18",
+        _ => "16",
     }
 }
 
@@ -155,22 +186,25 @@ fn cpu_preset(recording: bool) -> &'static str {
 }
 
 pub fn enc_args(kind: &str, name: &str, s: &Settings, mp4: bool) -> Vec<String> {
-    let q = quality_value(&s.quality);
+    let q = quality_qp(s);
+    let mbps = target_mbps(s);
+    let b = format!("{}k", (mbps * 1000.0).round() as i64);
+    let peak = format!("{}k", (mbps * 1500.0).round() as i64);
+    let buf = format!("{}k", (mbps * 2000.0).round() as i64);
+    let hq = s.quality == "ultra" || s.quality == "custom";
     let v = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut a = match kind {
-        "nvenc" => {
-            // p5/p6 + adaptive quantisation: noticeably cleaner detail at the same size, still real-time on any RTX/GTX card
-            let preset = if s.quality == "ultra" { "p5" } else { "p4" }; // slower presets risk dropped frames at high resolution / refresh rates
-            v(&["-c:v", name, "-preset", preset, "-tune", "hq", "-rc", "vbr", "-cq", q, "-b:v", "0", "-spatial-aq", "1", "-aq-strength", "8", "-forced-idr", "1"])
-        }
-        "amf" => v(&["-c:v", name, "-quality", if s.quality == "ultra" || s.quality == "high" { "quality" } else { "balanced" }, "-rc", "cqp", "-qp_i", q, "-qp_p", q]),
-        "qsv" => v(&["-c:v", name, "-preset", if s.quality == "ultra" { "slow" } else { "medium" }, "-global_quality", q]),
+        // bitrate-driven like ShadowPlay: a steady, generous bitrate that holds up in fast motion
+        "nvenc" => v(&["-c:v", name, "-preset", if hq { "p5" } else { "p4" }, "-tune", "hq", "-rc", "vbr", "-b:v", &b, "-maxrate", &peak, "-bufsize", &buf,
+            "-spatial-aq", "1", "-aq-strength", "8", "-forced-idr", "1"]),
+        "amf" => v(&["-c:v", name, "-quality", "quality", "-rc", "vbr_peak", "-b:v", &b, "-maxrate", &peak, "-bufsize", &buf]),
+        "qsv" => v(&["-c:v", name, "-preset", if hq { "slow" } else { "medium" }, "-b:v", &b, "-maxrate", &peak, "-bufsize", &buf]),
         "vaapi" => v(&["-c:v", name, "-rc_mode", "CQP", "-qp", q]),
         _ => {
             if s.codec == "av1" {
-                v(&["-c:v", name, "-preset", "8", "-crf", q])
+                v(&["-c:v", name, "-preset", "8", "-b:v", &b, "-maxrate", &peak, "-bufsize", &buf])
             } else {
-                v(&["-c:v", name, "-preset", cpu_preset(mp4), "-tune", "zerolatency", "-threads", "4", "-crf", q])
+                v(&["-c:v", name, "-preset", cpu_preset(mp4), "-tune", "zerolatency", "-threads", "4", "-b:v", &b, "-maxrate", &peak, "-bufsize", &buf])
             }
         }
     };
