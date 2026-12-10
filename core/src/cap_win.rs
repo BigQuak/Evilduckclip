@@ -79,9 +79,10 @@ impl App {
     pub(super) fn capture_args(&self, s: &Settings, kind: &str, _ws: Option<&WaySrc>) -> Result<(Vec<String>, Vec<String>, String), String> {
         {
             let mut g = self.m.lock().unwrap();
-            if g.conv_at.map_or(false, |t| t.elapsed() > Duration::from_secs(180)) {
+            if g.conv_cpu && g.conv_at.map_or(false, |t| t.elapsed() > Duration::from_secs(180)) {
                 g.conv_cpu = false; // try the fast capture again: the earlier failure may have been a one-off
                 g.dd_sys = false;
+                g.dd_adapter = 0;
                 g.conv_at = None;
             }
             g.cap_mode = (if g.conv_cpu { "slow (GDI)" } else if g.dd_sys { "GPU (copy)" } else { "GPU" }).to_string();
@@ -90,7 +91,8 @@ impl App {
             return Ok(self.gdi_args(s, kind));
         }
         let (mut chain, note) = self.grab_source(s, s.fps);
-        let mut inputs = sv(&["-init_hw_device", "d3d11va"]);
+        let adapter = self.m.lock().unwrap().dd_adapter;
+        let mut inputs = if adapter > 0 { sv(&["-init_hw_device", &format!("d3d11va=dx:{}", adapter)]) } else { sv(&["-init_hw_device", "d3d11va"]) };
         let bo = self.blackout_link(s);
         let scaled = scale_filter(s);
         let sys = self.m.lock().unwrap().dd_sys || scaled.is_some();
