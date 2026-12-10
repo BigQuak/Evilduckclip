@@ -130,10 +130,23 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 372px;gap:22px;m
 .thumb.replay{color:#7fd6ff;background:linear-gradient(135deg,#17242c,#0d1418)}
 .thumb.image{color:#ffd166;background:linear-gradient(135deg,#2a2515,#14110a)}
 .thumb em{position:absolute;right:8px;bottom:6px;font:700 10px/1 "Segoe UI",sans-serif;letter-spacing:.1em;color:var(--dim);font-style:normal;text-transform:uppercase}
+.thumb{overflow:hidden}
+.thumb img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.thumb svg,.thumb em,.thumb i.tag{position:relative;z-index:1}
+.thumb img+svg{display:none}
+.thumb em{position:absolute;z-index:2;background:rgba(10,5,5,.65);padding:3px 6px;border-radius:5px}
+.item.fav{border-color:#d9a441;box-shadow:0 0 0 1px rgba(217,164,65,.35)}
+.act{position:absolute;z-index:3;top:6px;width:26px;height:26px;border-radius:7px;display:grid;place-items:center;background:rgba(10,5,5,.72);color:#e8dcdc;font-size:15px;line-height:1;cursor:pointer;border:1px solid transparent}
+.act:hover{border-color:var(--accent);color:#fff}
+.act.star{left:6px}.act.star.on{color:#ffc94d;background:rgba(40,28,6,.85)}
+.act.pen{right:6px;opacity:0;transition:.12s}
+.item:hover .act.pen,.item:focus-within .act.pen{opacity:1}
+.item.selmode .act{display:none}
+.items.selmode .act.pen{display:none}
 .item div.meta{padding:9px 11px}
 .item b{display:block;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item span{display:block;font-size:11px;color:var(--dim);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.item i.tag{position:absolute;left:8px;top:7px;max-width:calc(100% - 16px);padding:3px 7px;border-radius:5px;background:rgba(0,0,0,.55);color:#fff;font:600 10px/1 "Segoe UI",sans-serif;font-style:normal;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item i.tag{position:absolute;left:42px;top:9px;max-width:calc(100% - 92px);padding:3px 7px;border-radius:5px;background:rgba(0,0,0,.55);color:#fff;font:600 10px/1 "Segoe UI",sans-serif;font-style:normal;letter-spacing:.04em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .target{font-size:12px;color:var(--dim);margin-left:14px;text-transform:none;letter-spacing:0;font-weight:500}
 .target b{color:var(--text)}
 .empty{color:var(--dim);font-size:13px;padding:18px 4px;grid-column:1/-1}
@@ -285,6 +298,7 @@ footer .keys span{display:flex;gap:6px;align-items:center}
 
 <div id="confirm" class="modal" hidden style="z-index:120"><div class="panel cf"><b id="cfTitle">Are you sure?</b><p id="cfText"></p><div class="row2"><button class="btn ghost" id="cfNo">Cancel</button><button class="btn primary" id="cfYes">OK</button></div></div></div>
 
+<div id="rename" class="modal" hidden style="z-index:121"><div class="panel cf"><b>Rename clip</b><p style="margin:10px 0 12px"><input id="rnInput" type="text" maxlength="100" spellcheck="false" style="width:100%;box-sizing:border-box"></p><p id="rnErr" style="color:var(--accent2);margin:0 0 12px;min-height:18px;font-size:12.5px"></p><div class="row2"><button class="btn ghost" id="rnNo">Cancel</button><button class="btn primary" id="rnYes">Save</button></div></div></div>
 <div id="editor" class="modal" hidden>
   <div class="panel">
     <div class="ed-head"><div><b id="edName"></b><span id="edFolder"></span></div><button class="icon-btn" id="edClose" title="Close (Esc)"><svg width="14" height="14" viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9" stroke="currentColor" stroke-width="1.5" fill="none"/></svg></button></div>
@@ -494,6 +508,32 @@ function askConfirm(text, yes){
     const done = v => { $("#confirm").hidden = true; $("#cfYes").onclick = $("#cfNo").onclick = null; res(v); };
     $("#cfYes").onclick = () => done(true); $("#cfNo").onclick = () => done(false);
   });
+}
+
+function askName(cur, err){
+  return new Promise(res=>{
+    const inp = $("#rnInput"); inp.value = cur; $("#rnErr").textContent = err || ""; $("#rename").hidden = false;
+    setTimeout(()=>{ inp.focus(); inp.select(); }, 30);
+    const done = v => { $("#rename").hidden = true; $("#rnYes").onclick = $("#rnNo").onclick = inp.onkeydown = null; res(v); };
+    $("#rnYes").onclick = () => done(inp.value);
+    $("#rnNo").onclick = () => done(null);
+    inp.onkeydown = e => { if(e.key==="Enter") done(inp.value); else if(e.key==="Escape") done(null); };
+  });
+}
+async function renameItem(it){
+  const ext = (it.name.match(/\.[^.]+$/)||[""])[0];
+  let cur = it.name.slice(0, it.name.length - ext.length), err = "";
+  for(;;){
+    const v = await askName(cur, err);
+    if(v === null) return;
+    const r = await api("/api/rename", {path: it.path, name: v}).catch(()=>({ok:false,error:"Could not rename"}));
+    if(r.ok){ loadRecent(true); return; }
+    cur = v; err = r.error || "Could not rename";
+  }
+}
+async function toggleFav(it){
+  try{ await api("/api/favorite", {path: it.path, on: !it.fav}); }catch(e){}
+  loadRecent(true);
 }
 
 function buildSeg(el, items, key){
@@ -714,9 +754,13 @@ function updSel(){
 function setSelMode(on){ selMode = on; if(!on) sel.clear(); document.querySelectorAll("#items .item").forEach(b=>b.classList.toggle("sel", sel.has(b.dataset.p))); updSel(); }
 async function deleteSelected(){
   if(!sel.size) return;
-  const n = sel.size;
-  if(!await askConfirm("Delete "+n+" selected item"+(n>1?"s":"")+" permanently? This cannot be undone.", "Delete")) return;
-  try{ await api("/api/delete", {paths:[...sel]}); }catch(e){}
+  const favSet = new Set(galList.filter(i=>i.fav).map(i=>i.path));
+  const paths = [...sel].filter(p=>!favSet.has(p));
+  const kept = sel.size - paths.length;
+  if(!paths.length){ await askConfirm("The selected clips are favourites, so they are protected. Un-favourite them (the star) before deleting.", "OK"); return; }
+  const n = paths.length;
+  if(!await askConfirm("Delete "+n+" selected item"+(n>1?"s":"")+" permanently? This cannot be undone."+(kept?" ("+kept+" favourite"+(kept>1?"s":"")+" will be kept.)":""), "Delete")) return;
+  try{ await api("/api/delete", {paths}); }catch(e){}
   setSelMode(false); loadRecent(true); refresh();
 }
 document.addEventListener("keydown", e=>{ if(selMode && e.key==="Delete" && !/INPUT|TEXTAREA|SELECT/.test((e.target||{}).tagName||"")) deleteSelected(); else if(selMode && e.key==="Escape") setSelMode(false); });
@@ -735,7 +779,17 @@ async function loadRecent(force){
       const b = document.createElement("button"); b.className = "item";
       const icon = it.kind==="image" ? "i-img" : "i-film";
       const label = it.kind==="replay" ? "Replay" : it.kind==="image" ? "Screenshot" : "Video";
-      b.innerHTML = '<div class="thumb '+it.kind+'"><svg width="30" height="30"><use href="#'+icon+'"/></svg><em>'+label+'</em></div><div class="meta"><b></b><span></span></div>';
+      b.innerHTML = '<div class="thumb '+it.kind+'"><img alt="" loading="lazy"><svg width="30" height="30"><use href="#'+icon+'"/></svg><em>'+label+'</em></div><div class="meta"><b></b><span></span></div>';
+      const im = b.querySelector("img"); im.onerror = () => im.remove();
+      im.src = "/thumb?path=" + encodeURIComponent(it.path) + "&t=" + TOKEN + "&v=" + encodeURIComponent(it.when + it.sizeMB);
+      b.classList.toggle("fav", !!it.fav);
+      const star = document.createElement("div"); star.className = "act star" + (it.fav ? " on" : ""); star.textContent = it.fav ? "\u2605" : "\u2606";
+      star.title = it.fav ? "Favourite (pinned, cannot be deleted). Click to remove." : "Favourite: pin to the top and protect from deletion";
+      star.onclick = ev => { ev.stopPropagation(); toggleFav(it); };
+      b.appendChild(star);
+      const pen = document.createElement("div"); pen.className = "act pen"; pen.textContent = "\u270E"; pen.title = "Rename";
+      pen.onclick = ev => { ev.stopPropagation(); renameItem(it); };
+      b.appendChild(pen);
       if(it.folder){ const t = document.createElement("i"); t.className = "tag"; t.textContent = it.folder; b.querySelector(".thumb").appendChild(t); }
       b.style.position = "relative";
       b.querySelector("b").textContent = it.name;

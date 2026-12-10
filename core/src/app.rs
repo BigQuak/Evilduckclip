@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.8";
+pub const VERSION: &str = "4.9";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -479,6 +479,8 @@ pub struct App {
     pub seg_dir: PathBuf,
     pub token: String,
     pub trim_mu: Mutex<()>,
+    pub gal_mu: Mutex<()>,
+    pub thumb_mu: Mutex<()>,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -507,7 +509,7 @@ pub fn init_app() -> &'static App {
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
         cur_hwnd: 0, cur_path: String::new(), cur_pid: 0, info_cache: HashMap::new(), audio_cache: None, audio_at: Instant::now(),
     };
-    let a = App { m: Mutex::new(inner), seg_dir: data_dir.join("segments"), data_dir, token, trim_mu: Mutex::new(()) };
+    let a = App { m: Mutex::new(inner), seg_dir: data_dir.join("segments"), data_dir, token, trim_mu: Mutex::new(()), gal_mu: Mutex::new(()), thumb_mu: Mutex::new(()) };
     let _ = APP.set(a);
     let a = app();
     a.load_settings();
@@ -533,6 +535,16 @@ pub struct RecentItem {
     #[serde(rename = "sizeMB")]
     pub size_mb: f64,
     pub when: String,
+    pub fav: bool,
+}
+
+/// Gallery extras kept next to the settings: favourites and the kind of renamed replays.
+#[derive(Serialize, Deserialize, Default, Clone)]
+pub struct Gal {
+    #[serde(default)]
+    pub favs: Vec<String>,
+    #[serde(default)]
+    pub kinds: std::collections::HashMap<String, String>,
 }
 
 fn gpu_for(vendor: &str) -> String {
@@ -1307,8 +1319,22 @@ impl App {
 
     // ------------------------------------------------------------ gallery
 
+    fn gal_load(&self) -> Gal {
+        fs::read(self.data_dir.join("gallery.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn gal_save(&self, g: &Gal) {
+        if let Ok(b) = serde_json::to_vec(g) {
+            let tmp = self.data_dir.join("gallery.json.tmp");
+            if fs::write(&tmp, b).is_ok() {
+                let _ = fs::rename(&tmp, self.data_dir.join("gallery.json"));
+            }
+        }
+    }
+
     pub fn recent(&self) -> Vec<RecentItem> {
         let root = PathBuf::from(self.m.lock().unwrap().settings.output_dir.clone());
+        let gal = { let _g = self.gal_mu.lock().unwrap(); self.gal_load() };
         let mut files: Vec<(RecentItem, SystemTime)> = vec![];
         let mut visit = |dir: &Path, folder: &str| {
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -1318,8 +1344,9 @@ impl App {
                 }
                 let name = e.file_name().to_string_lossy().to_string();
                 let lower = name.to_lowercase();
+                let path = if folder.is_empty() { name.clone() } else { format!("{}/{}", folder, name) };
                 let kind = if lower.ends_with(".mp4") {
-                    if name.starts_with("Replay_") { "replay" } else { "video" }
+                    if name.starts_with("Replay_") || gal.kinds.get(&path).map_or(false, |k| k == "replay") { "replay" } else { "video" }
                 } else if lower.ends_with(".png") {
                     "image"
                 } else {
@@ -1327,11 +1354,11 @@ impl App {
                 };
                 let Ok(m) = e.metadata() else { continue };
                 let mod_t = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                let path = if folder.is_empty() { name.clone() } else { format!("{}/{}", folder, name) };
+                let fav = gal.favs.iter().any(|f| f == &path);
                 files.push((RecentItem {
                     name, path, folder: folder.to_string(), kind: kind.into(),
                     size_mb: ((m.len() as f64 / 1048576.0 * 10.0 + 0.5) as i64) as f64 / 10.0,
-                    when: local_fmt(mod_t, "%-d %b %H:%M"),
+                    when: local_fmt(mod_t, "%-d %b %H:%M"), fav,
                 }, mod_t));
             }
         };
@@ -1343,7 +1370,113 @@ impl App {
             }
         }
         files.sort_by(|a, b| b.1.cmp(&a.1));
-        files.into_iter().take(80).map(|x| x.0).collect()
+        // favourites always come first (newest first), then the newest others
+        let (favs, rest): (Vec<_>, Vec<_>) = files.into_iter().partition(|x| x.0.fav);
+        favs.into_iter().chain(rest.into_iter().take(80)).map(|x| x.0).collect()
+    }
+
+    pub fn is_fav(&self, rel: &str) -> bool {
+        let _g = self.gal_mu.lock().unwrap();
+        self.gal_load().favs.iter().any(|f| f == rel)
+    }
+
+    pub fn set_favorite(&self, rel: &str, on: bool) -> Result<(), String> {
+        self.media_path(rel).filter(|p| p.is_file()).ok_or("that clip could not be found")?;
+        let _g = self.gal_mu.lock().unwrap();
+        let mut gal = self.gal_load();
+        gal.favs.retain(|f| f != rel);
+        if on {
+            gal.favs.push(rel.to_string());
+        }
+        self.gal_save(&gal);
+        Ok(())
+    }
+
+    /// Renames a clip (keeps its folder and extension). Returns the new relative path.
+    pub fn rename_clip(&self, rel: &str, new_name: &str) -> Result<String, String> {
+        let full = self.media_path(rel).filter(|p| p.is_file()).ok_or("that clip could not be found")?;
+        let ext = full.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
+        let mut stem: String = new_name.trim().chars().filter(|c| !c.is_control() && !"/\\:*?\"<>|".contains(*c)).collect();
+        let dot = format!(".{}", ext.to_lowercase());
+        if stem.to_lowercase().ends_with(&dot) {
+            stem.truncate(stem.len() - dot.len());
+        }
+        let stem = stem.trim().trim_end_matches('.').trim().to_string();
+        if stem.is_empty() {
+            return Err("type a name first".into());
+        }
+        if stem.chars().count() > 100 {
+            return Err("that name is too long (100 characters at most)".into());
+        }
+        let up = stem.to_uppercase();
+        let base = up.split('.').next().unwrap_or("");
+        if ["CON", "PRN", "AUX", "NUL"].contains(&base) || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base.as_bytes()[3].is_ascii_digit()) {
+            return Err("Windows does not allow that name".into());
+        }
+        let dir = full.parent().ok_or("bad path")?.to_path_buf();
+        let target = dir.join(format!("{}.{}", stem, ext));
+        if target == full {
+            return Ok(rel.to_string());
+        }
+        if target.exists() {
+            return Err("a clip with that name already exists".into());
+        }
+        let new_rel = match rel.rsplit_once('/') {
+            Some((d, _)) => format!("{}/{}.{}", d, stem, ext),
+            None => format!("{}.{}", stem, ext),
+        };
+        let _g = self.gal_mu.lock().unwrap();
+        let mut gal = self.gal_load();
+        let was_replay = gal.kinds.get(rel).map_or(false, |k| k == "replay") || full.file_name().map_or(false, |n| n.to_string_lossy().starts_with("Replay_"));
+        fs::rename(&full, &target).map_err(|e| format!("could not rename (is the clip open in another program?): {}", e))?;
+        for f in gal.favs.iter_mut() {
+            if f == rel {
+                *f = new_rel.clone();
+            }
+        }
+        gal.kinds.remove(rel);
+        if was_replay {
+            gal.kinds.insert(new_rel.clone(), "replay".into());
+        }
+        self.gal_save(&gal);
+        Ok(new_rel)
+    }
+
+    /// A small JPEG preview of a clip or screenshot, made on first use and cached.
+    pub fn thumb_path(&self, rel: &str) -> Option<PathBuf> {
+        let full = self.media_path(rel).filter(|p| p.is_file())?;
+        let m = fs::metadata(&full).ok()?;
+        let mt = m.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in format!("{}|{}|{}", rel, m.len(), mt).bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        let dir = self.data_dir.join("thumbs");
+        let out = dir.join(format!("{:016x}.jpg", h));
+        if out.is_file() {
+            return Some(out);
+        }
+        if self.ffmpeg().is_empty() {
+            return None;
+        }
+        let _g = self.thumb_mu.lock().unwrap();
+        if out.is_file() {
+            return Some(out);
+        }
+        let _ = fs::create_dir_all(&dir);
+        let is_img = full.extension().map_or(false, |e| e.to_string_lossy().eq_ignore_ascii_case("png"));
+        let (inp, outs) = (full.to_string_lossy().to_string(), out.to_string_lossy().to_string());
+        let try_at = |ss: Option<&str>| -> bool {
+            let mut a = sv(&["-hide_banner", "-loglevel", "error", "-y"]);
+            if let Some(t) = ss {
+                a.extend(sv(&["-ss", t]));
+            }
+            a.extend(sv(&["-i", &inp, "-frames:v", "1", "-vf", "scale=360:-2", "-q:v", "5", &outs]));
+            let (_, ok) = self.run_ff(Duration::from_secs(20), &a);
+            ok && fs::metadata(&outs).map(|m| m.len() > 0).unwrap_or(false)
+        };
+        let ok = if is_img { try_at(None) } else { try_at(Some("1")) || try_at(None) };
+        if ok { Some(out) } else { None }
     }
 
     fn within_root(&self, rel: &str) -> Option<PathBuf> {
@@ -1379,11 +1512,17 @@ impl App {
         if full.is_file() { Some(full) } else { None }
     }
 
-    pub fn delete_clips(&self, paths: &[String]) -> (usize, Vec<String>) {
+    pub fn delete_clips(&self, paths: &[String]) -> (usize, Vec<String>, usize) {
         let root = PathBuf::from(self.m.lock().unwrap().settings.output_dir.clone());
+        let favs = { let _g = self.gal_mu.lock().unwrap(); self.gal_load().favs };
         let mut done = 0;
+        let mut kept = 0;
         let mut failed = vec![];
         for rel in paths {
+            if favs.iter().any(|f| f == rel) {
+                kept += 1; // favourites cannot be deleted until they are un-favourited
+                continue;
+            }
             let Some(full) = self.media_path(rel) else {
                 failed.push(rel.clone());
                 continue;
@@ -1403,7 +1542,7 @@ impl App {
                 }
             }
         }
-        (done, failed)
+        (done, failed, kept)
     }
 
     pub fn clip_duration(&self, full: &Path) -> Result<f64, String> {
@@ -1416,6 +1555,9 @@ impl App {
 
     pub fn trim_clip(&self, req: &TrimReq) -> Result<String, String> {
         let full = self.clip_path(&req.path).ok_or("that clip could not be found")?;
+        if req.replace && self.is_fav(&req.path) {
+            return Err("This clip is a favourite. Un-favourite it first to replace the original, or save the trim as a new clip.".into());
+        }
         let dur = self.clip_duration(&full)?;
         let (start, end) = clip::validate_trim(req.start, req.end, dur)?;
         let _g = self.trim_mu.lock().unwrap();

@@ -226,10 +226,13 @@ fn handle(mut s: TcpStream) {
             if paths.is_empty() || paths.len() > 500 {
                 return text_resp(&mut s, 400, "bad request");
             }
-            let (done, failed) = a.delete_clips(&paths);
+            let (done, failed, kept) = a.delete_clips(&paths);
             let mut msg = format!("Deleted {} item", done);
             if done != 1 {
                 msg.push('s');
+            }
+            if kept > 0 {
+                msg += &format!(", kept {} favourite{} (un-favourite to delete)", kept, if kept == 1 { "" } else { "s" });
             }
             let mut kind = "ok";
             if !failed.is_empty() {
@@ -237,8 +240,23 @@ fn handle(mut s: TcpStream) {
                 kind = "err";
             }
             a.notify(kind, &msg);
-            json_resp(&mut s, &json!({"deleted": done, "failed": failed}));
+            json_resp(&mut s, &json!({"deleted": done, "failed": failed, "kept": kept}));
         }
+        "/api/favorite" => match a.set_favorite(body["path"].as_str().unwrap_or(""), body["on"].as_bool().unwrap_or(false)) {
+            Ok(()) => json_resp(&mut s, &json!({"ok": true})),
+            Err(e) => json_resp(&mut s, &json!({"ok": false, "error": e})),
+        },
+        "/api/rename" => match a.rename_clip(body["path"].as_str().unwrap_or(""), body["name"].as_str().unwrap_or("")) {
+            Ok(p) => {
+                a.notify("ok", "Renamed");
+                json_resp(&mut s, &json!({"ok": true, "path": p}))
+            }
+            Err(e) => json_resp(&mut s, &json!({"ok": false, "error": e})),
+        },
+        "/thumb" => match a.thumb_path(&q("path")) {
+            Some(f) if q("t") == a.token => serve_file(&mut s, &req, &f),
+            _ => text_resp(&mut s, 404, "404 page not found"),
+        },
         "/api/recent" => json_resp(&mut s, &serde_json::to_value(a.recent()).unwrap()),
         "/api/settings" => {
             let Ok(ns) = serde_json::from_slice::<Settings>(&req.body) else { return text_resp(&mut s, 400, "bad request") };
@@ -399,7 +417,9 @@ fn serve_file(s: &mut TcpStream, req: &Req, path: &std::path::Path) {
         }
     }
     let n = if len == 0 { 0 } else { end - start + 1 };
-    let mut h = format!("HTTP/1.1 {} {}\r\nContent-Type: video/mp4\r\nCache-Control: no-store\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n", code, status_text(code), n);
+    let jpg = path.extension().map_or(false, |e| e.to_string_lossy().eq_ignore_ascii_case("jpg"));
+    let (ctype, cache) = if jpg { ("image/jpeg", "private, max-age=86400") } else { ("video/mp4", "no-store") };
+    let mut h = format!("HTTP/1.1 {} {}\r\nContent-Type: {}\r\nCache-Control: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n", code, status_text(code), ctype, cache, n);
     if code == 206 {
         h += &format!("Content-Range: bytes {}-{}/{}\r\n", start, end, len);
     }
