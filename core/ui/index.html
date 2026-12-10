@@ -147,10 +147,11 @@ main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 372px;gap:22px;m
 .row label,.lbl{display:flex;justify-content:space-between;align-items:baseline;font-size:12.5px;color:var(--dim);margin-bottom:5px}
 .row label output{color:var(--text);font-weight:600}
 .seg{display:flex;background:#160d0d;border:1px solid var(--line);border-radius:10px;padding:3px;gap:3px}
-.seg button{white-space:nowrap;flex:1;height:28px;border-radius:7px;font-size:12.5px;color:var(--dim);font-weight:600;transition:.15s}
+.seg button{white-space:nowrap;flex:1 1 0;min-width:0;padding:0 4px;height:28px;border-radius:7px;font-size:12.5px;color:var(--dim);font-weight:600;transition:.15s}
 .seg button:hover:not(:disabled){color:var(--text)}
 .seg button.on{background:var(--accent);color:#fff}
 .seg button:disabled{opacity:.3;text-decoration:line-through}
+#segQuality button{font-size:11.5px}
 select,input[type=text]{-webkit-appearance:none;appearance:none;width:100%;height:34px;border-radius:9px;background-color:#160d0d;border:1px solid var(--line);color:var(--text);padding:0 10px;font:inherit;font-size:13px;outline:none;user-select:text}
 select:focus,input[type=text]:focus{border-color:var(--accent)}
 select{background-image:linear-gradient(45deg,transparent 50%,#a89 50%),linear-gradient(135deg,#a89 50%,transparent 50%);background-position:calc(100% - 17px) 14px,calc(100% - 12px) 14px;background-size:5px 5px;background-repeat:no-repeat;padding-right:28px}
