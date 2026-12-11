@@ -432,6 +432,8 @@ footer .keys span{display:flex;gap:6px;align-items:center}
         <h5>General</h5>
         <div class="toggle-row"><div>Show mouse cursor</div><div class="switch" id="swCursor" role="switch" tabindex="0"></div></div>
         <div class="toggle-row"><div>On-screen message<small>Shows "Saved ..." in the top right corner when you save a clip</small></div><div class="switch" id="swIndicator" role="switch" tabindex="0"></div></div>
+        <div class="toggle-row"><div>Start with my computer<small>Opens in the tray when you log in</small></div><div class="switch" id="swStartup" role="switch" tabindex="0"></div></div>
+        <div class="toggle-row"><div>Keep Instant Replay always on<small>Turns itself back on when the app starts, unless you turned it off yourself</small></div><div class="switch" id="swAuto" role="switch" tabindex="0"></div></div>
         <div class="toggle-row"><div>Sound cues</div><div class="switch" id="swSounds" role="switch" tabindex="0"></div></div>
         <div class="toggle-row"><div>Folder per application<small>Clips are sorted into a folder named after the game or app in front</small></div><div class="switch" id="swFolders" role="switch" tabindex="0"></div></div>
         <div class="row" id="rowApp"><label>Last app seen <output id="appExe"></output></label><input type="text" id="txtApp" spellcheck="false" placeholder="Folder name"></div>
@@ -635,6 +637,8 @@ function renderSettings(s){
     : "Records everything on the selected display.";
   setSwitch($("#swCursor"), st.cursor);
   setSwitch($("#swSounds"), st.sounds);
+  setSwitch($("#swStartup"), !!st.runAtStartup);
+  setSwitch($("#swAuto"), st.replayAuto !== false);
   setSwitch($("#swIndicator"), !st.noIndicator);
   setSwitch($("#swFolders"), st.appFolders);
   $("#rowApp").hidden = !st.appFolders;
@@ -852,6 +856,8 @@ function applyLen(){
 $("#btnLen").onclick = applyLen;
 $("#txtLen").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); applyLen(); } });
 $("#swCursor").onclick = () => change("cursor", !S.settings.cursor);
+$("#swStartup").onclick = () => change("runAtStartup", !S.settings.runAtStartup);
+$("#swAuto").onclick = () => change("replayAuto", !(S.settings.replayAuto !== false));
 $("#swSounds").onclick = () => change("sounds", !S.settings.sounds);
 $("#swIndicator").onclick = () => change("noIndicator", !S.settings.noIndicator);
 $("#swFolders").onclick = () => change("appFolders", !S.settings.appFolders);

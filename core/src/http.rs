@@ -262,9 +262,13 @@ fn handle(mut s: TcpStream) {
             let Ok(ns) = serde_json::from_slice::<Settings>(&req.body) else { return text_resp(&mut s, 400, "bad request") };
             let changed = {
                 let mut g = a.m.lock().unwrap();
-                let (om, oc) = (g.settings.hotkeys.clone(), g.settings.hotkey_custom.clone());
+                let (om, oc, os) = (g.settings.hotkeys.clone(), g.settings.hotkey_custom.clone(), g.settings.run_at_startup);
                 g.settings = sanitize(ns, monitor_count());
                 a.save_settings_locked(&g);
+                if g.settings.run_at_startup != os {
+                    let on = g.settings.run_at_startup;
+                    std::thread::spawn(move || app().apply_startup(on));
+                }
                 g.settings.hotkeys != om || g.settings.hotkey_custom != oc
             };
             if changed {
@@ -272,8 +276,8 @@ fn handle(mut s: TcpStream) {
             }
             json_resp(&mut s, &state());
         }
-        "/api/replay/start" => action(&mut s, a.start_replay()),
-        "/api/replay/stop" => action(&mut s, a.stop_replay()),
+        "/api/replay/start" => action(&mut s, a.replay_user(true)),
+        "/api/replay/stop" => action(&mut s, a.replay_user(false)),
         "/api/replay/save" => action(&mut s, a.save_replay()),
         "/api/record/start" => action(&mut s, a.start_record()),
         "/api/record/stop" => action(&mut s, a.stop_record()),

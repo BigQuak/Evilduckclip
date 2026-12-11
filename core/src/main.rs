@@ -102,7 +102,14 @@ fn main() {
     std::thread::Builder::new().stack_size(256 * 1024).spawn(move || http::serve(ln)).ok();
     std::thread::Builder::new().stack_size(256 * 1024).spawn(|| app::app().track_foreground()).ok();
     plat::tray_start();
-    a.show_ui();
+    let startup = args.iter().any(|x| x == "--startup");
+    if startup {
+        std::thread::sleep(Duration::from_secs(6)); // let the desktop and graphics driver finish starting
+    }
+    a.auto_start_replay();
+    if !(startup && plat::tray_available()) {
+        a.show_ui(); // a login start with a tray icon stays hidden in the tray
+    }
     loop {
         std::thread::park();
     }

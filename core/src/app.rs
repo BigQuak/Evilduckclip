@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.9.2";
+pub const VERSION: &str = "4.10";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -66,12 +66,16 @@ pub struct Settings {
     pub aliases: HashMap<String, String>,
     #[serde(deserialize_with = "nul")]
     pub blacklist: Vec<String>,
+    /// Start with the computer (tray, no window).
+    pub run_at_startup: bool,
+    /// Turn Instant Replay on whenever the app starts, unless it was last turned off by hand.
+    pub replay_auto: bool,
 }
 
 pub fn default_settings() -> Settings {
     Settings {
         fps: 60, codec: "h264".into(), quality: "very_high".into(), bitrate: 33, resolution: "native".into(), encoder: "auto".into(), replay_seconds: 60,
-        monitor: 0, cursor: true, sounds: true, hotkeys: "auto".into(), app_folders: true, capture: "screen".into(),
+        monitor: 0, cursor: true, sounds: true, replay_auto: true, hotkeys: "auto".into(), app_folders: true, capture: "screen".into(),
         output_dir: home().join("Videos").join("EvilDuckClip").to_string_lossy().to_string(),
         ..Default::default()
     }
@@ -443,6 +447,7 @@ pub struct Inner {
     pub dd_adapter: i32,
     pub dd_out: i32,
     pub dd_probe: bool,
+    pub replay_quiet: bool,
     /// Automatic safety net: lowered frame rate / output height for this run when the PC could not keep up.
     pub perf_fps: i64,
     pub perf_h: i64,
@@ -506,7 +511,7 @@ pub fn init_app() -> &'static App {
         t
     };
     let inner = Inner {
-        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, replay_quiet: false, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
         ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
@@ -898,7 +903,8 @@ impl App {
     fn segments_ready(&self) -> bool {
         fs::read_dir(&self.seg_dir).map(|r| {
             r.flatten().any(|e| {
-                e.file_name().to_string_lossy().ends_with(".ts") && e.metadata().map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+                e.file_name().to_string_lossy().ends_with(".ts") && e.metadata().map(|m| m.is_file() && m.len() > 0
+                    && m.modified().ok().and_then(|t| t.elapsed().ok()).map_or(false, |d| d < Duration::from_secs(25))).unwrap_or(false)
             })
         }).unwrap_or(false)
     }
@@ -1040,20 +1046,27 @@ impl App {
                 } else if failed_fast {
                     self.log_line(&format!("{} stopped quickly (not a capture problem): {}", tag, msg));
                 }
-                if tag == "replay" && (failed_fast || msg.contains("AcquireNextFrame") || msg.contains("887a00") || msg.contains("Generic error in an external library")) {
+                if tag == "replay" {
+                    // Instant Replay stays on until the user turns it off: if the capture dies (tabbing out of a
+                    // fullscreen game, a display change, a driver hiccup) bring it back, quietly and without wiping the buffer.
                     let now = Instant::now();
                     g.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
                     g.restarts.push(now);
-                    if g.restarts.len() <= 4 {
-                        g.replay = None;
-                        std::thread::spawn(|| {
-                            std::thread::sleep(Duration::from_millis(1500));
-                            if let Err(e) = app().start_replay() {
+                    let delay = if g.restarts.len() <= 4 { 1500 } else { 15000 };
+                    if !failed_fast {
+                        self.log_line(&format!("replay stopped unexpectedly, restarting: {}", msg));
+                    }
+                    g.replay = None;
+                    g.replay_quiet = true;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(delay));
+                        if let Err(e) = app().start_replay() {
+                            if !e.contains("already on") {
                                 app().set_err(&e);
                             }
-                        });
-                        continue;
-                    }
+                        }
+                    });
+                    continue;
                 }
                 g.last_err = format!("{} stopped: {}", tag, msg);
                 g.toast = Toast { id: g.toast.id + 1, text: "Capture stopped - see the message in the app".into(), kind: "err".into() };
@@ -1134,7 +1147,10 @@ impl App {
             let _ = d.1.wait_timeout_while(g, Duration::from_secs(6), |x| !*x);
         }
         let (kind, name) = self.resolve_encoder(&s)?;
-        let _ = fs::remove_dir_all(&self.seg_dir);
+        let quiet = std::mem::replace(&mut self.m.lock().unwrap().replay_quiet, false);
+        if !quiet {
+            let _ = fs::remove_dir_all(&self.seg_dir);
+        }
         fs::create_dir_all(&self.seg_dir).map_err(|e| e.to_string())?;
         let wrap = (s.replay_seconds + SEG_SECONDS - 1) / SEG_SECONDS + 3;
         let ws = if is_wayland() { Some(self.open_way(&s, s.fps, 0)?) } else { None };
@@ -1159,8 +1175,87 @@ impl App {
             g.replay = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: String::new(), perf: Perf::new() }));
             g.last_err.clear();
         }
-        self.notify("rec", &with_note("Instant Replay is on", &note));
+        if !quiet {
+            self.notify("rec", &with_note("Instant Replay is on", &note));
+        }
         Ok(())
+    }
+
+    fn replay_off_flag(&self) -> PathBuf {
+        self.data_dir.join("replay_off")
+    }
+
+    /// Start/stop Instant Replay because the user asked: remembered, so "always on" can resume after a restart.
+    pub fn replay_user(&self, on: bool) -> Result<(), String> {
+        if on {
+            let _ = fs::remove_file(self.replay_off_flag());
+            self.start_replay()
+        } else {
+            let _ = fs::write(self.replay_off_flag(), b"1");
+            self.stop_replay()
+        }
+    }
+
+    /// At launch: bring Instant Replay back if that is wanted and it was not turned off by hand.
+    pub fn auto_start_replay(&self) {
+        let want = self.m.lock().unwrap().settings.replay_auto && !self.replay_off_flag().exists();
+        if !want {
+            return;
+        }
+        std::thread::spawn(|| {
+            let a = app();
+            for i in 0..6 {
+                // ffmpeg may still be getting installed / detected, or the desktop not ready yet after logging in
+                if a.replay_running() {
+                    return;
+                }
+                match a.start_replay() {
+                    Ok(()) => return,
+                    Err(e) if e.contains("already on") => return,
+                    Err(e) => {
+                        if i == 5 {
+                            a.set_err(&e);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            }
+        });
+    }
+
+    /// Adds or removes the "start with the computer" entry for the current user.
+    pub fn apply_startup(&self, on: bool) {
+        #[cfg(windows)]
+        {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let mut cmd = Command::new("reg");
+            if on {
+                cmd.args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "EvilDuckClip", "/t", "REG_SZ", "/d",
+                    &format!("\"{}\" --startup", exe.display()), "/f"]);
+            } else {
+                cmd.args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "EvilDuckClip", "/f"]);
+            }
+            hide_window(&mut cmd);
+            cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            let _ = cmd.status();
+        }
+        #[cfg(unix)]
+        {
+            let dir = home().join(".config").join("autostart");
+            let file = dir.join("evilduckclip.desktop");
+            if on {
+                let exe = std::env::var("APPIMAGE").ok().filter(|s| !s.is_empty())
+                    .or_else(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().to_string()));
+                let Some(exe) = exe else { return };
+                if exe.contains('"') || exe.contains('\n') {
+                    return;
+                }
+                let _ = fs::create_dir_all(&dir);
+                let _ = fs::write(&file, format!("[Desktop Entry]\nType=Application\nName=EvilDuckClip\nExec=\"{}\" --startup\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", exe));
+            } else {
+                let _ = fs::remove_file(&file);
+            }
+        }
     }
 
     pub fn stop_replay(&self) -> Result<(), String> {
@@ -1703,7 +1798,7 @@ impl App {
                     Ok(())
                 }
                 2 => {
-                    if a.replay_running() { a.stop_replay() } else { a.start_replay() }
+                    a.replay_user(!a.replay_running())
                 }
                 3 => a.save_replay(),
                 4 => a.screenshot(),
@@ -1799,7 +1894,7 @@ impl App {
                 std::thread::spawn(|| {
                     let a = app();
                     let on = a.m.lock().unwrap().replay.is_some();
-                    let r = if on { a.stop_replay() } else { a.start_replay() };
+                    let r = a.replay_user(!on);
                     if let Err(e) = r {
                         a.hk_fail(&e);
                     }
