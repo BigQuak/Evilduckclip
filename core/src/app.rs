@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.10";
+pub const VERSION: &str = "4.10.1";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -1052,7 +1052,7 @@ impl App {
                     let now = Instant::now();
                     g.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
                     g.restarts.push(now);
-                    let delay = if g.restarts.len() <= 4 { 1500 } else { 15000 };
+                    let delay = if g.restarts.len() <= 4 { if failed_fast { 1500 } else { 300 } } else { 15000 };
                     if !failed_fast {
                         self.log_line(&format!("replay stopped unexpectedly, restarting: {}", msg));
                     }
@@ -1060,7 +1060,12 @@ impl App {
                     g.replay_quiet = true;
                     std::thread::spawn(move || {
                         std::thread::sleep(Duration::from_millis(delay));
-                        if let Err(e) = app().start_replay() {
+                        if !app().m.lock().unwrap().replay_quiet {
+                            return; // the user turned it off in the meantime
+                        }
+                        let r = app().start_replay();
+                        app().m.lock().unwrap().replay_quiet = false;
+                        if let Err(e) = r {
                             if !e.contains("already on") {
                                 app().set_err(&e);
                             }
@@ -1147,7 +1152,7 @@ impl App {
             let _ = d.1.wait_timeout_while(g, Duration::from_secs(6), |x| !*x);
         }
         let (kind, name) = self.resolve_encoder(&s)?;
-        let quiet = std::mem::replace(&mut self.m.lock().unwrap().replay_quiet, false);
+        let quiet = self.m.lock().unwrap().replay_quiet;
         if !quiet {
             let _ = fs::remove_dir_all(&self.seg_dir);
         }
@@ -1173,6 +1178,7 @@ impl App {
         {
             let mut g = self.m.lock().unwrap();
             g.replay = Some(Arc::new(Session { p, started: Instant::now(), stopping: AtomicBool::new(false), stalled: AtomicBool::new(false), out_path: String::new(), perf: Perf::new() }));
+            g.replay_quiet = false;
             g.last_err.clear();
         }
         if !quiet {
@@ -1261,7 +1267,13 @@ impl App {
     pub fn stop_replay(&self) -> Result<(), String> {
         let (s, done) = {
             let mut g = self.m.lock().unwrap();
-            let Some(s) = g.replay.take() else { return Err("Instant Replay is off".into()) };
+            let Some(s) = g.replay.take() else {
+                if g.replay_quiet {
+                    g.replay_quiet = false; // cancels a pending automatic restart
+                    return Ok(());
+                }
+                return Err("Instant Replay is off".into());
+            };
             s.stopping.store(true, Ordering::SeqCst);
             let done: Done = Arc::new((Mutex::new(false), Condvar::new()));
             g.replay_stop = Some(done.clone());
@@ -1781,7 +1793,8 @@ impl App {
     }
 
     pub fn replay_running(&self) -> bool {
-        self.m.lock().unwrap().replay.is_some()
+        let g = self.m.lock().unwrap();
+        g.replay.is_some() || g.replay_quiet
     }
 
     pub fn record_running(&self) -> bool {
@@ -1893,7 +1906,7 @@ impl App {
             HK_REPLAY => {
                 std::thread::spawn(|| {
                     let a = app();
-                    let on = a.m.lock().unwrap().replay.is_some();
+                    let on = a.replay_running();
                     let r = a.replay_user(!on);
                     if let Err(e) = r {
                         a.hk_fail(&e);
