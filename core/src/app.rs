@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.9.1";
+pub const VERSION: &str = "4.9.2";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -441,6 +441,8 @@ pub struct Inner {
     /// Windows middle step: still Desktop Duplication, but frames are copied to system memory before encoding.
     pub dd_sys: bool,
     pub dd_adapter: i32,
+    pub dd_out: i32,
+    pub dd_probe: bool,
     /// Automatic safety net: lowered frame rate / output height for this run when the PC could not keep up.
     pub perf_fps: i64,
     pub perf_h: i64,
@@ -504,7 +506,7 @@ pub fn init_app() -> &'static App {
         t
     };
     let inner = Inner {
-        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
         ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
@@ -1015,7 +1017,12 @@ impl App {
                 if failed_fast && !g.conv_cpu && capture_issue {
                     // Windows: first try the same fast capture with frames copied to system memory (works when the
                     // encoder cannot read GPU frames directly); only then drop to slow GDI capture.
-                    if cfg!(windows) && g.dd_adapter == 0 && g.dd_sys && !lower.contains("device creation") {
+                    if cfg!(windows) && lower.contains("failed to enumerate dxgi output") && g.dd_out < 0 {
+                        // the display numbering of the capture API differs from Windows' list: look up the right pair
+                        g.dd_probe = true;
+                        g.conv_at = Some(Instant::now());
+                        self.log_line(&format!("{} capture failed (display number not found), probing graphics adapters: {}", tag, msg));
+                    } else if cfg!(windows) && g.dd_adapter == 0 && g.dd_sys && !lower.contains("device creation") {
                         // still failing with copied frames: the display may hang off the second graphics adapter
                         g.dd_adapter = 1;
                         g.dd_sys = false;

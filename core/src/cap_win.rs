@@ -21,6 +21,7 @@ impl App {
     fn grab_source(&self, s: &Settings, fps: i64) -> (String, String) {
         let mons = monitor_rects();
         let mut idx = if s.monitor >= 0 && (s.monitor as usize) < mons.len() { s.monitor as usize } else { 0 };
+        let dd_out = self.m.lock().unwrap().dd_out;
         let mut extra = String::new();
         let mut note = String::new();
         if s.capture == "game" {
@@ -42,7 +43,66 @@ impl App {
                 None => note = "no game window in front, capturing the whole display".into(),
             }
         }
+        if dd_out >= 0 {
+            idx = dd_out as usize;
+        }
         (format!("ddagrab=output_idx={}:framerate={}:draw_mouse={}{}", idx, fps, if s.cursor { 1 } else { 0 }, extra), note)
+    }
+
+    /// Which monitor (width, height) the capture is meant to show.
+    fn want_size(&self, s: &Settings) -> (i32, i32) {
+        let mons = monitor_rects();
+        let mut i = if s.monitor >= 0 && (s.monitor as usize) < mons.len() { s.monitor as usize } else { 0 };
+        if s.capture == "game" {
+            if let Some((gx, gy, gw, gh)) = self.game_region() {
+                i = monitor_index_at(gx + gw / 2, gy + gh / 2).min(mons.len() - 1);
+            }
+        }
+        (mons[i][2], mons[i][3])
+    }
+
+    /// Try every (graphics adapter, output) pair the capture API offers and pick the one whose size matches the monitor.
+    fn probe_outputs(&self, s: &Settings) {
+        let (ww, wh) = self.want_size(s);
+        let mut found: Vec<(i32, i32, i32, i32)> = vec![];
+        'ad: for a in 0..3 {
+            for o in 0..4 {
+                let src = format!("ddagrab=output_idx={}:framerate=5,hwdownload,format=bgra[v]", o);
+                let dev = if a == 0 { "d3d11va".to_string() } else { format!("d3d11va=dx:{}", a) };
+                let (out, ok) = self.run_ff(Duration::from_secs(10), &sv(&["-hide_banner", "-init_hw_device", &dev,
+                    "-filter_complex", &src, "-map", "[v]", "-frames:v", "1", "-f", "null", "-"]));
+                let low = out.to_lowercase();
+                if ok {
+                    let mut size = (0, 0);
+                    for line in out.lines().filter(|l| l.contains("Video:")) {
+                        for tok in line.split(|c: char| c == ' ' || c == ',' || c == '[') {
+                            if let Some((x, y)) = tok.split_once('x') {
+                                if let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) {
+                                    if x >= 200 && y >= 200 {
+                                        size = (x, y);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    found.push((a, o, size.0, size.1));
+                } else if low.contains("device creation") {
+                    break 'ad;
+                } else if low.contains("failed to enumerate dxgi output") {
+                    break;
+                }
+            }
+        }
+        let pick = found.iter().find(|f| f.2 == ww && f.3 == wh).or(found.first()).copied();
+        self.log_line(&format!("capture probe: wanted {}x{}, found {:?}, using {:?}", ww, wh, found, pick));
+        let mut g = self.m.lock().unwrap();
+        if let Some((a, o, _, _)) = pick {
+            g.dd_adapter = a;
+            g.dd_out = o;
+        } else {
+            g.conv_cpu = true; // nothing works through the fast API: use the slower path
+            g.conv_at = Some(Instant::now());
+        }
     }
 
     /// GDI capture of one display (or just the game window): slower than Desktop Duplication, but it never "loses access".
@@ -83,9 +143,14 @@ impl App {
                 g.conv_cpu = false; // try the fast capture again: the earlier failure may have been a one-off
                 g.dd_sys = false;
                 g.dd_adapter = 0;
+                g.dd_out = -1;
                 g.conv_at = None;
             }
             g.cap_mode = (if g.conv_cpu { "slow (GDI)" } else if g.dd_sys { "GPU (copy)" } else { "GPU" }).to_string();
+        }
+        let need_probe = std::mem::replace(&mut self.m.lock().unwrap().dd_probe, false);
+        if need_probe {
+            self.probe_outputs(s);
         }
         if self.m.lock().unwrap().conv_cpu {
             return Ok(self.gdi_args(s, kind));
@@ -145,7 +210,9 @@ impl App {
         }
         let (src, _) = self.grab_source(s, 30);
         let chain = format!("{},hwdownload,format=bgra[v]", src);
-        self.run_ff(Duration::from_secs(30), &sv(&["-hide_banner", "-loglevel", "error", "-y", "-init_hw_device", "d3d11va",
+        let ad = self.m.lock().unwrap().dd_adapter;
+        let dev = if ad > 0 { format!("d3d11va=dx:{}", ad) } else { "d3d11va".to_string() };
+        self.run_ff(Duration::from_secs(30), &sv(&["-hide_banner", "-loglevel", "error", "-y", "-init_hw_device", &dev,
             "-filter_complex", &chain, "-map", "[v]", "-frames:v", "1", out]))
     }
 }
