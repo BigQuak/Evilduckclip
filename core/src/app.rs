@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.10.3";
+pub const VERSION: &str = "4.10.4";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -1044,7 +1044,7 @@ impl App {
                 let lower = msg.to_lowercase();
                 let capture_issue = cfg!(unix)
                     || s.stalled.load(Ordering::SeqCst)
-                    || ["ddagrab", "d3d11", "duplicat", "acquirenextframe", "887a", "dxgi", "output_idx", "external library", "hwdownload"]
+                    || ["ddagrab", "d3d11", "duplicat", "acquirenextframe", "887a", "dxgi", "output_idx", "external library", "hwdownload", "openencodesession", "no encode device", "error while opening encoder", "could not open encoder"]
                         .iter()
                         .any(|k| lower.contains(k));
                 if failed_fast && !g.conv_cpu && capture_issue {
@@ -1055,16 +1055,18 @@ impl App {
                         g.dd_probe = true;
                         g.conv_at = Some(Instant::now());
                         self.log_line(&format!("{} capture failed (display number not found), probing graphics adapters: {}", tag, msg));
-                    } else if cfg!(windows) && g.dd_adapter == 0 && g.dd_sys && !lower.contains("device creation") {
+                    } else if cfg!(windows) && !g.dd_sys && !lower.contains("device creation") {
+                        // the encoder cannot take the GPU frames directly (the display and the encoder sit on different
+                        // graphics adapters, e.g. a laptop): copy the frames to system memory instead
+                        g.dd_sys = true;
+                        g.conv_at = Some(Instant::now());
+                        self.log_line(&format!("{} capture failed, retrying with frames copied to system memory: {}", tag, msg));
+                    } else if cfg!(windows) && g.dd_adapter == 0 && g.dd_out < 0 && g.dd_sys && !lower.contains("device creation") {
                         // still failing with copied frames: the display may hang off the second graphics adapter
                         g.dd_adapter = 1;
                         g.dd_sys = false;
                         g.conv_at = Some(Instant::now());
                         self.log_line(&format!("{} capture failed, trying graphics adapter 1: {}", tag, msg));
-                    } else if cfg!(windows) && g.dd_adapter == 0 && !g.dd_sys && !lower.contains("device creation") {
-                        g.dd_sys = true;
-                        g.conv_at = Some(Instant::now());
-                        self.log_line(&format!("{} capture failed, retrying with frames copied to system memory: {}", tag, msg));
                     } else {
                         g.conv_at = Some(Instant::now());
                         g.conv_cpu = true; // switch to the safer (slower) capture path after a quick failure

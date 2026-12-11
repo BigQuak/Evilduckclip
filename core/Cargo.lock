@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "evilduckclip"
-version = "4.10.2"
+version = "4.10.3"
 dependencies = [
  "cc",
  "libc",
