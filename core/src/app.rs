@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.10.2";
+pub const VERSION: &str = "4.10.3";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -266,6 +266,13 @@ pub fn spoken_duration(sec: i64) -> String {
 // ---------------------------------------------------------------- running ffmpeg
 
 /// Runs a program to completion and returns (combined stdout+stderr, success).
+impl Inner {
+    /// A restart is under way and the capture is not failing over and over (then it is honestly shown as off).
+    pub fn replay_pending(&self) -> bool {
+        self.replay_quiet && self.restarts.iter().filter(|t| t.elapsed() < Duration::from_secs(120)).count() <= 4
+    }
+}
+
 pub fn run_capture(prog: &str, args: &[String], timeout: Duration, fd3: Option<i32>) -> (String, bool) {
     let (r, w) = match std::io::pipe() {
         Ok(p) => p,
@@ -1073,6 +1080,10 @@ impl App {
                     g.restarts.retain(|t| now.duration_since(*t) < Duration::from_secs(120));
                     g.restarts.push(now);
                     let delay = if g.restarts.len() <= 4 { if failed_fast { 1500 } else { 300 } } else { 15000 };
+                    if g.restarts.len() > 4 {
+                        let short: String = msg.chars().take(400).collect();
+                        g.last_err = format!("Instant Replay keeps stopping and is being retried: {}", short);
+                    }
                     if !failed_fast {
                         self.log_line(&format!("replay stopped unexpectedly, restarting: {}", msg));
                     }
@@ -1314,10 +1325,11 @@ impl App {
             self.reap_locked(&mut g);
             (g.replay.clone(), g.settings.clone())
         };
-        let Some(r) = r else {
+        if r.is_none() && !self.m.lock().unwrap().replay_quiet {
             self.notify("err", "Instant Replay is off - turn it on first");
             return Err("Instant Replay is off".into());
-        };
+        }
+        // (while the capture restarts itself, the footage buffered so far can still be saved)
         let mut segs: Vec<(String, SystemTime)> = vec![];
         for e in fs::read_dir(&self.seg_dir).map_err(|e| e.to_string())?.flatten() {
             let n = e.file_name().to_string_lossy().to_string();
@@ -1333,9 +1345,9 @@ impl App {
         if segs.is_empty() {
             let mut why = "Nothing buffered yet".to_string();
             let mut detail = "nothing buffered yet".to_string();
-            if r.started.elapsed() < Duration::from_secs(15) {
+            if r.as_ref().map_or(true, |r| r.started.elapsed() < Duration::from_secs(15)) {
                 why = "Instant Replay only just started - try again in a few seconds".into();
-            } else {
+            } else if let Some(r) = &r {
                 let t = tail_log(&r.p.log);
                 if !t.is_empty() {
                     detail += &format!(": {}", t);
@@ -1814,7 +1826,7 @@ impl App {
 
     pub fn replay_running(&self) -> bool {
         let g = self.m.lock().unwrap();
-        g.replay.is_some() || g.replay_quiet
+        g.replay.is_some() || g.replay_pending()
     }
 
     pub fn record_running(&self) -> bool {

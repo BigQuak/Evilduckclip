@@ -151,7 +151,7 @@ pub fn state() -> Value {
         avail.sort();
         let (rr, rs, rw) = match &g.replay {
             Some(r) => (true, g.settings.replay_seconds, r.started.elapsed().as_secs() as i64),
-            None => (g.replay_quiet, g.settings.replay_seconds, 0), // a quiet restart is not shown as "off"
+            None => (g.replay_pending(), g.settings.replay_seconds, 0), // a quiet restart is not shown as "off"
         };
         let (cr, ce) = match &g.record {
             Some(r) => (true, r.started.elapsed().as_secs() as i64),
