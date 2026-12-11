@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.10.1";
+pub const VERSION: &str = "4.10.2";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -448,6 +448,8 @@ pub struct Inner {
     pub dd_out: i32,
     pub dd_probe: bool,
     pub replay_quiet: bool,
+    pub fg_change: Instant,
+    pub last_fg: u32,
     /// Automatic safety net: lowered frame rate / output height for this run when the PC could not keep up.
     pub perf_fps: i64,
     pub perf_h: i64,
@@ -511,7 +513,7 @@ pub fn init_app() -> &'static App {
         t
     };
     let inner = Inner {
-        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, replay_quiet: false, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
+        hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, replay_quiet: false, fg_change: Instant::now(), last_fg: 0, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
         ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
@@ -757,6 +759,13 @@ impl App {
                     g.cur_pid = f.pid;
                 }
             }
+            {
+                let mut g = self.m.lock().unwrap();
+                if g.last_fg != f.hwnd {
+                    g.last_fg = f.hwnd;
+                    g.fg_change = Instant::now();
+                }
+            }
             self.set_blackout(!f.is_self && !f.path.is_empty() && self.matches_blacklist(&f.path));
         }
     }
@@ -940,7 +949,12 @@ impl App {
                 let degrade = {
                     let mut pf = s.perf.lock().unwrap();
                     let mut d = false;
-                    if pf.last.elapsed() >= Duration::from_secs(4) && g.perf_at.map_or(true, |t| t.elapsed() > Duration::from_secs(60)) {
+                    if pf.last.elapsed() >= Duration::from_secs(4) && g.fg_change.elapsed() < Duration::from_secs(20) {
+                        // tabbing in/out of a game makes the capture stutter for a moment: that is not overload
+                        pf.last = Instant::now();
+                        pf.hits = 0;
+                        pf.prev = None;
+                    } else if pf.last.elapsed() >= Duration::from_secs(4) && g.perf_at.map_or(true, |t| t.elapsed() > Duration::from_secs(120)) {
                         pf.last = Instant::now();
                         if let Some((fr, dup, drop, speed)) = parse_stats(&s.p.log) {
                             let behind = match pf.prev {
@@ -949,12 +963,12 @@ impl App {
                                     let bad = (drop - pdrop) as f64 + if g.conv_cpu { (dup - pdup) as f64 } else { 0.0 };
                                     speed < 0.93 || bad / df > 0.08
                                 }
-                                _ => speed < 0.6, // first sample after (re)start is noisy: only a clearly severe lag counts
+                                _ => false, // the first sample after a (re)start is noisy
                             };
                             pf.prev = Some((fr, dup, drop));
                             pf.hits = if behind { pf.hits + 1 } else { 0 };
-                            // far behind real time: act at once; slightly behind: only if it persists
-                            if pf.hits >= 3 || (behind && speed < 0.6) {
+                            // only a problem that lasts (about 40 s) counts; short stutters are normal
+                            if pf.hits >= 8 {
                                 pf.hits = 0;
                                 d = true;
                             }
@@ -988,9 +1002,15 @@ impl App {
                             if tag == "replay" {
                                 s.p.kill();
                                 g.replay = None;
+                                g.replay_quiet = true; // keep the buffer and keep showing "on"
                                 std::thread::spawn(|| {
-                                    std::thread::sleep(Duration::from_millis(1200));
-                                    if let Err(e) = app().start_replay() {
+                                    std::thread::sleep(Duration::from_millis(500));
+                                    if !app().m.lock().unwrap().replay_quiet {
+                                        return;
+                                    }
+                                    let r = app().start_replay();
+                                    app().m.lock().unwrap().replay_quiet = false;
+                                    if let Err(e) = r {
                                         app().set_err(&e);
                                     }
                                 });
