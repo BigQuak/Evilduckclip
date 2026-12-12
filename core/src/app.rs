@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.10.5";
+pub const VERSION: &str = "4.10.6";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -914,6 +914,18 @@ impl App {
             s.resolution = g.perf_h.to_string();
         }
         Ok(s)
+    }
+
+    /// Seconds of footage currently in the buffer, counted from the segments on disk (survives capture restarts).
+    pub fn buffered_seconds(&self, limit: i64) -> i64 {
+        let n = fs::read_dir(&self.seg_dir).map(|r| {
+            r.flatten().filter(|e| {
+                e.file_name().to_string_lossy().ends_with(".ts")
+                    && e.metadata().map(|m| m.is_file() && m.len() > 0
+                        && m.modified().ok().and_then(|t| t.elapsed().ok()).map_or(false, |d| d.as_secs() as i64 <= limit + 2 * SEG_SECONDS)).unwrap_or(false)
+            }).count() as i64
+        }).unwrap_or(0);
+        (n * SEG_SECONDS).min(limit)
     }
 
     fn segments_ready(&self) -> bool {
