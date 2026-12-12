@@ -15,7 +15,7 @@ impl WaySrc {
     pub fn kill(&mut self) {}
 }
 
-pub fn open_wayland(_data_dir: &std::path::Path, _game: bool, _cursor: bool, _fps: i64, _frames: i32) -> Result<WaySrc, String> {
+pub fn open_wayland(_data_dir: &std::path::Path, _game: bool, _cursor: bool, _fps: i64, _frames: i32, _nv12: bool) -> Result<WaySrc, String> {
     Err("Wayland capture is not available on Windows".into())
 }
 

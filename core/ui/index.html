@@ -430,6 +430,7 @@ footer .keys span{display:flex;gap:6px;align-items:center}
       </div>
       <div class="group">
         <h5>General</h5>
+        <div class="toggle-row" id="rowLight" hidden><div>Efficient capture (experimental)<small>Uses less CPU on Wayland. If colours look wrong, switch it off. Takes effect when Instant Replay restarts</small></div><div class="switch" id="swLight" role="switch" tabindex="0"></div></div>
         <div class="toggle-row"><div>Show mouse cursor</div><div class="switch" id="swCursor" role="switch" tabindex="0"></div></div>
         <div class="toggle-row"><div>On-screen message<small>Shows "Saved ..." in the top right corner when you save a clip</small></div><div class="switch" id="swIndicator" role="switch" tabindex="0"></div></div>
         <div class="toggle-row"><div>Start with my computer<small>Opens in the tray when you log in</small></div><div class="switch" id="swStartup" role="switch" tabindex="0"></div></div>
@@ -638,6 +639,8 @@ function renderSettings(s){
   setSwitch($("#swCursor"), st.cursor);
   setSwitch($("#swSounds"), st.sounds);
   setSwitch($("#swStartup"), !!st.runAtStartup);
+  setSwitch($("#swLight"), !!st.lightCapture);
+  { const rl = $("#rowLight"); if (rl) rl.hidden = !(S && S.wayland); }
   setSwitch($("#swAuto"), st.replayAuto !== false);
   setSwitch($("#swIndicator"), !st.noIndicator);
   setSwitch($("#swFolders"), st.appFolders);
@@ -856,6 +859,7 @@ function applyLen(){
 $("#btnLen").onclick = applyLen;
 $("#txtLen").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); applyLen(); } });
 $("#swCursor").onclick = () => change("cursor", !S.settings.cursor);
+$("#swLight").onclick = () => change("lightCapture", !S.settings.lightCapture);
 $("#swStartup").onclick = () => change("runAtStartup", !S.settings.runAtStartup);
 $("#swAuto").onclick = () => change("replayAuto", !(S.settings.replayAuto !== false));
 $("#swSounds").onclick = () => change("sounds", !S.settings.sounds);

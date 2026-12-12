@@ -13,6 +13,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "pwcap_linux.h"
+#include "nv12.h"
 
 #define PORTAL "org.freedesktop.portal.Desktop"
 #define PPATH "/org/freedesktop/portal/desktop"
@@ -61,6 +62,8 @@ static struct {
     struct pw_main_loop *loop; struct pw_stream *stream; struct spa_hook listener;
     int w, h; uint32_t fmt; int have; uint8_t *frame; size_t cap;
     pthread_mutex_t mu; int fps, hdr_fd, hdr_sent, frames_left;
+    /* efficient mode: frames are converted to NV12 right away (about a third of the data to move) */
+    int nv12, kind, w2, h2; uint8_t *nb[3]; size_t ncap; int latest, inuse; struct timespec last_conv;
 } D = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
 static const char *pixname(uint32_t f) {
@@ -73,6 +76,16 @@ static const char *pixname(uint32_t f) {
     return NULL;
 }
 
+static int kind_of(uint32_t f) {
+    switch (f) {
+    case SPA_VIDEO_FORMAT_BGRx: case SPA_VIDEO_FORMAT_BGRA: return 0;
+    case SPA_VIDEO_FORMAT_RGBx: case SPA_VIDEO_FORMAT_RGBA: return 1;
+    case SPA_VIDEO_FORMAT_xRGB: case SPA_VIDEO_FORMAT_ARGB: return 2;
+    case SPA_VIDEO_FORMAT_xBGR: case SPA_VIDEO_FORMAT_ABGR: return 3;
+    }
+    return -1;
+}
+
 static void on_param_changed(void *data, uint32_t id, const struct spa_pod *param) {
     if (!param || id != SPA_PARAM_Format) return;
     struct spa_video_info_raw raw;
@@ -82,11 +95,18 @@ static void on_param_changed(void *data, uint32_t id, const struct spa_pod *para
     pthread_mutex_lock(&D.mu);
     D.w = raw.size.width; D.h = raw.size.height; D.fmt = raw.format;
     size_t need = (size_t)D.w * D.h * 4;
-    if (need > D.cap) { free(D.frame); D.frame = malloc(need); D.cap = need; }
+    D.kind = kind_of(raw.format);
+    if (D.nv12 && D.kind >= 0) {
+        D.w2 = D.w & ~1; D.h2 = D.h & ~1;
+        size_t nn = (size_t)D.w2 * D.h2 * 3 / 2;
+        if (nn > D.ncap) { for (int i = 0; i < 3; i++) { free(D.nb[i]); D.nb[i] = malloc(nn); } D.ncap = nn; }
+        D.latest = -1; D.inuse = -1;
+    } else if (need > D.cap) { free(D.frame); D.frame = malloc(need); D.cap = need; }
     D.have = 0;
+    int light = D.nv12 && D.kind >= 0;
     pthread_mutex_unlock(&D.mu);
     if (!D.hdr_sent && pixname(raw.format)) {
-        char line[96]; int n = snprintf(line, sizeof line, "%d %d %s\n", D.w, D.h, pixname(raw.format));
+        char line[96]; int n = light ? snprintf(line, sizeof line, "%d %d nv12\n", D.w2, D.h2) : snprintf(line, sizeof line, "%d %d %s\n", D.w, D.h, pixname(raw.format));
         if (write(D.hdr_fd, line, n) < 0) {}
         D.hdr_sent = 1;
     }
@@ -103,6 +123,25 @@ static void on_process(void *data) {
     if (!b) return;
     struct spa_buffer *sb = b->buffer;
     struct spa_data *d0 = &sb->datas[0];
+    if (D.nv12 && D.kind >= 0) {
+        /* convert straight from PipeWire's buffer into a free NV12 buffer (no full-frame copies), at most about fps times a second */
+        struct timespec nowt; clock_gettime(CLOCK_MONOTONIC, &nowt);
+        long long since = (nowt.tv_sec - D.last_conv.tv_sec) * 1000000000LL + (nowt.tv_nsec - D.last_conv.tv_nsec);
+        if (since >= (1000000000LL / D.fps) * 3 / 4 && d0->data && d0->chunk && d0->chunk->size > 0 && !(d0->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) {
+            int w = D.w2, h = D.h2;
+            size_t stride = d0->chunk->stride > 0 ? (size_t)d0->chunk->stride : (size_t)D.w * 4;
+            if (w >= 2 && h >= 2 && D.nb[0] && (size_t)d0->chunk->offset + stride * (D.h - 1) + (size_t)D.w * 4 <= d0->maxsize) {
+                pthread_mutex_lock(&D.mu);
+                int idx = 0; while (idx == D.latest || idx == D.inuse) idx++;
+                pthread_mutex_unlock(&D.mu);
+                nv12_convert(D.kind, (const uint8_t *)d0->data + d0->chunk->offset, stride, w, h, D.nb[idx], D.nb[idx] + (size_t)w * h);
+                D.last_conv = nowt;
+                pthread_mutex_lock(&D.mu); D.latest = idx; D.have = 1; pthread_mutex_unlock(&D.mu);
+            }
+        }
+        pw_stream_queue_buffer(D.stream, b);
+        return;
+    }
     if (d0->data && d0->chunk && d0->chunk->size > 0 && !(d0->chunk->flags & SPA_CHUNK_FLAG_CORRUPTED)) {
         pthread_mutex_lock(&D.mu);
         int w = D.w, h = D.h;
@@ -128,6 +167,20 @@ static void *pacer(void *arg) {
     long step = 1000000000L / D.fps;
     uint8_t *copy = NULL; size_t ccap = 0;
     for (;;) {
+        if (D.nv12 && D.kind >= 0) {
+            next.tv_nsec += step; while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+            pthread_mutex_lock(&D.mu);
+            int li = D.have ? D.latest : -1; size_t nn = (size_t)D.w2 * D.h2 * 3 / 2;
+            D.inuse = li;
+            pthread_mutex_unlock(&D.mu);
+            if (li < 0) continue;
+            int wr = write_all(1, D.nb[li], nn);
+            pthread_mutex_lock(&D.mu); D.inuse = -1; pthread_mutex_unlock(&D.mu);
+            if (wr < 0) _exit(0);
+            if (D.frames_left > 0 && --D.frames_left == 0) _exit(0);
+            continue;
+        }
         next.tv_nsec += step; while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; next.tv_sec++; }
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
         pthread_mutex_lock(&D.mu);
@@ -142,8 +195,8 @@ static void *pacer(void *arg) {
 }
 
 /* returns an exit code; 0 only when it ended normally */
-int pwcap_run(int fps, int cursor, int types, int hdr_fd, const char *token_file, int frames) {
-    D.fps = fps > 0 ? fps : 30; D.hdr_fd = hdr_fd; D.frames_left = frames;
+int pwcap_run(int fps, int cursor, int types, int hdr_fd, const char *token_file, int frames, int nv12) {
+    D.fps = fps > 0 ? fps : 30; D.hdr_fd = hdr_fd; D.frames_left = frames; D.nv12 = nv12; D.latest = -1; D.inuse = -1;
     GError *err = NULL;
     const char *testnode = getenv("EDC_PW_TEST_NODE"); /* developer hook: skip the portal, read this PipeWire node */
     guint32 node = 0; int pwfd = -1;

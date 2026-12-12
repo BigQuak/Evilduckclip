@@ -82,6 +82,10 @@ impl App {
             note = n;
         }
         let mut outputs = sv(&["-map", "0:v"]);
+        if ws.map_or(false, |w| w.pix == "nv12") {
+            // frames were converted by the capture helper as BT.709 limited range: say so in the video
+            outputs.extend(sv(&["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]));
+        }
         let bo = self.blackout_link(s);
         if !bo.is_empty() {
             pre += &format!("{},", bo);
@@ -101,7 +105,15 @@ impl App {
                     outputs.extend(sv(&["-vf", &format!("{}hwupload,scale_vaapi={}format=nv12", pre, scale_vaapi_args(s))]));
                 }
             }
-            "cpu" => outputs.extend(sv(&["-vf", &format!("{}format=yuv420p", pre)])),
+            "cpu" => {
+                // RGB -> YUV with the HD (BT.709) standard, and say so in the file, so players show the right colours
+                let from_nv12 = ws.map_or(false, |w| w.pix == "nv12");
+                let conv = if from_nv12 { "format=yuv420p" } else { "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p" };
+                outputs.extend(sv(&["-vf", &format!("{}{}", pre, conv)]));
+                if !from_nv12 {
+                    outputs.extend(sv(&["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]));
+                }
+            }
             _ => {
                 if !pre.is_empty() {
                     outputs.extend(sv(&["-vf", pre.trim_end_matches(',')]));
@@ -116,7 +128,7 @@ impl App {
     }
 
     pub(super) fn open_way(&self, s: &Settings, fps: i64, frames: i32) -> Result<WaySrc, String> {
-        open_wayland(&self.data_dir, s.capture == "game", s.cursor, fps, frames)
+        open_wayland(&self.data_dir, s.capture == "game", s.cursor, fps, frames, s.light_capture && frames == 0)
     }
 
     pub(super) fn grab_screenshot(&self, s: &Settings, out: &str) -> (String, bool) {

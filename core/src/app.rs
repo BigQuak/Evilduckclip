@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub const LISTEN: &str = "127.0.0.1:47831";
-pub const VERSION: &str = "4.10.6";
+pub const VERSION: &str = "4.11";
 pub const SEG_SECONDS: i64 = 2;
 #[cfg(unix)]
 const CAPTURE_MISSING: &str = "this ffmpeg cannot capture the screen (x11grab is missing)";
@@ -68,6 +68,8 @@ pub struct Settings {
     pub blacklist: Vec<String>,
     /// Start with the computer (tray, no window).
     pub run_at_startup: bool,
+    /// Linux/Wayland: convert frames in the capture helper (less data for ffmpeg, less CPU).
+    pub light_capture: bool,
     /// Turn Instant Replay on whenever the app starts, unless it was last turned off by hand.
     pub replay_auto: bool,
 }

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 extern "C" {
-    fn pwcap_run(fps: c_int, cursor: c_int, types: c_int, hdr_fd: c_int, token_file: *const c_char, frames: c_int) -> c_int;
+    fn pwcap_run(fps: c_int, cursor: c_int, types: c_int, hdr_fd: c_int, token_file: *const c_char, frames: c_int, nv12: c_int) -> c_int;
     fn gs_set(t: *const *const c_char, qt: *const c_int, try_kde: c_int, try_portal: c_int);
     fn gs_status() -> *const c_char;
     fn gs_loop_start();
@@ -38,9 +38,9 @@ pub fn loop_start() {
     unsafe { gs_loop_start() }
 }
 
-/// `evilduckclip --pwcap --fps N --cursor N --types N --hdr N --frames N --token FILE` (the capture helper process).
+/// `evilduckclip --pwcap --fps N --cursor N --types N --hdr N --frames N --nv12 N --token FILE` (the capture helper process).
 pub fn pwcap_main(args: &[String]) -> ! {
-    let (mut fps, mut cursor, mut types, mut hdr, mut frames) = (60, 1, 1, 3, 0);
+    let (mut fps, mut cursor, mut types, mut hdr, mut frames, mut nv12) = (60, 1, 1, 3, 0, 0);
     let mut token = String::new();
     let mut i = 0;
     while i + 1 < args.len() {
@@ -52,13 +52,14 @@ pub fn pwcap_main(args: &[String]) -> ! {
             "--types" => types = n,
             "--hdr" => hdr = n,
             "--frames" => frames = n,
+            "--nv12" => nv12 = n,
             "--token" => token = v.clone(),
             _ => {}
         }
         i += 2;
     }
     let ct = CString::new(token).unwrap_or_default();
-    let rc = unsafe { pwcap_run(fps, cursor, types, hdr, ct.as_ptr(), frames) };
+    let rc = unsafe { pwcap_run(fps, cursor, types, hdr, ct.as_ptr(), frames, nv12) };
     std::process::exit(rc);
 }
 
@@ -80,7 +81,7 @@ impl WaySrc {
 }
 
 /// Asks the desktop for a screen (or window) to share and starts feeding frames.
-pub fn open_wayland(data_dir: &std::path::Path, game: bool, cursor: bool, fps: i64, frames: i32) -> Result<WaySrc, String> {
+pub fn open_wayland(data_dir: &std::path::Path, game: bool, cursor: bool, fps: i64, frames: i32, nv12: bool) -> Result<WaySrc, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut f1 = [0i32; 2];
     let mut f2 = [0i32; 2];
@@ -95,7 +96,7 @@ pub fn open_wayland(data_dir: &std::path::Path, game: bool, cursor: bool, fps: i
     let hwfd = hw.as_raw_fd();
     let mut cmd = Command::new(exe);
     cmd.args(["--pwcap", "--fps", &fps.to_string(), "--cursor", if cursor { "1" } else { "0" }, "--types", if game { "2" } else { "1" },
-        "--hdr", "3", "--frames", &frames.to_string(), "--token", &data_dir.join("portal-token").to_string_lossy()]);
+        "--hdr", "3", "--frames", &frames.to_string(), "--nv12", if nv12 { "1" } else { "0" }, "--token", &data_dir.join("portal-token").to_string_lossy()]);
     clean_env(&mut cmd);
     cmd.stdout(Stdio::from(fw)).stderr(Stdio::piped()).stdin(Stdio::null());
     unsafe {
