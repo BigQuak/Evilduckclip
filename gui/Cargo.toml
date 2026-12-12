@@ -3,6 +3,10 @@ name = "evilduckclip-gui"
 version = "5.0.0"
 edition = "2021"
 
+[lib]
+name = "evilduckclip_gui"
+path = "src/lib.rs"
+
 [[bin]]
 name = "evilduckclip-gui"
 path = "src/main.rs"

@@ -15,8 +15,6 @@ mod plat;
 mod toast_win;
 #[cfg(windows)]
 mod tray_win;
-#[cfg(windows)]
-mod ui_win;
 #[cfg(unix)]
 mod way;
 #[cfg(windows)]
@@ -48,7 +46,8 @@ fn main() {
     {
         plat::enable_dpi_aware();
         if args.len() >= 4 && args[0] == "--ui" {
-            ui_win::run(&args[1], args[2].parse().unwrap_or(1280), args[3].parse().unwrap_or(840));
+            evilduckclip_gui::run_ui(args.clone());
+            std::process::exit(0);
         }
         if args.len() >= 3 && args[0] == "--toast" {
             toast_win::run(&args[1], &args[2]);

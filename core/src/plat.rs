@@ -560,8 +560,28 @@ pub fn ui_binary() -> String {
     which("evilduckclip-ui").unwrap_or_default()
 }
 
+/// The window program: the native one (evilduckclip-gui) when present, else the older web-view helper.
+pub fn gui_binary() -> String {
+    let mut dirs: Vec<std::path::PathBuf> = vec![];
+    if let Ok(d) = std::env::var("APPDIR") {
+        dirs.push(std::path::PathBuf::from(d).join("usr/bin"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() {
+            dirs.push(d.to_path_buf());
+        }
+    }
+    for d in dirs {
+        let c = d.join("evilduckclip-gui").to_string_lossy().to_string();
+        if file_exists(&c) {
+            return c;
+        }
+    }
+    which("evilduckclip-gui").unwrap_or_else(ui_binary)
+}
+
 pub fn ui_open(url: &str, w: u32, h: u32, on_closed: impl Fn() + Send + Sync + 'static + Clone) {
-    let bin = ui_binary();
+    let bin = gui_binary();
     if bin.is_empty() {
         crate::app::app().set_err("the window helper (evilduckclip-ui) was not found next to the program");
         std::thread::spawn(on_closed);

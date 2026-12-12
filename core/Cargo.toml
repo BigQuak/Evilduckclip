@@ -18,8 +18,7 @@ windows-sys = { version = "0.59", features = [
   "Win32_System_Diagnostics_Debug", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_Security", "Win32_System_SystemInformation", "Win32_System_Time",
 ] }
-tao = { version = "0.38", default-features = false, features = ["rwh_06"] }
-wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+evilduckclip-gui = { path = "../gui" }
 
 [profile.release]
 opt-level = "s"

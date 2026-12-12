@@ -358,6 +358,44 @@ component ClipTile inherits Rectangle {
     }
 }
 
+
+component Timeline inherits Rectangle {
+    in property <float> dur: 1;
+    in property <float> start: 0;
+    in property <float> end: 1;
+    in property <float> pos: 0;
+    callback seek(float);
+    callback set-start(float);
+    callback set-end(float);
+    height: 46px;
+    property <int> drag: 0;
+    function t-at(x: length) -> float { return Math.max(0, Math.min(1, x / root.width)) * Math.max(0.1, root.dur); }
+    function px(t: float) -> length { return root.width * Math.min(1, t / Math.max(0.1, root.dur)); }
+    Rectangle {
+        y: 14px; height: 18px; border-radius: 5px; background: #2a1a1a;
+        Rectangle { x: root.px(root.start); width: root.px(root.end) - root.px(root.start); border-radius: 5px; background: Pal.deep; border-width: 1px; border-color: Pal.accent; }
+    }
+    Rectangle { x: root.px(root.pos) - 1px; y: 8px; width: 2px; height: 30px; background: white; }
+    Rectangle { x: root.px(root.start) - 5px; y: 6px; width: 10px; height: 34px; border-radius: 4px; background: Pal.accent2; }
+    Rectangle { x: root.px(root.end) - 5px; y: 6px; width: 10px; height: 34px; border-radius: 4px; background: Pal.accent2; }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                if Math.abs(self.mouse-x - root.px(root.start)) < 10px { root.drag = 1; }
+                else if Math.abs(self.mouse-x - root.px(root.end)) < 10px { root.drag = 2; }
+                else { root.drag = 3; root.seek(root.t-at(self.mouse-x)); }
+            }
+            if e.kind == PointerEventKind.up { root.drag = 0; }
+        }
+        moved => {
+            if root.drag == 1 { root.set-start(root.t-at(self.mouse-x)); }
+            if root.drag == 2 { root.set-end(root.t-at(self.mouse-x)); }
+            if root.drag == 3 { root.seek(root.t-at(self.mouse-x)); }
+        }
+    }
+}
+
 component Chip inherits Rectangle {
     in property <string> text;
     in property <color> tone: Pal.dim;
@@ -460,6 +498,33 @@ export component App inherits Window {
     in-out property <string> rename-text;
     in-out property <int> capture-idx: -1;
 
+    // ---- editor
+    in-out property <bool> ed-visible;
+    in property <string> ed-name;
+    in property <image> ed-frame;
+    in property <bool> ed-has-frame;
+    in property <float> ed-dur: 1;
+    in property <float> ed-start;
+    in property <float> ed-end: 1;
+    in property <float> ed-pos;
+    in property <string> ed-pos-text;
+    in property <string> ed-dur-text;
+    in property <string> ed-sum;
+    in-out property <string> ed-start-text;
+    in-out property <string> ed-end-text;
+    in property <bool> ed-precise: true;
+    in property <bool> ed-busy;
+    in property <string> ed-msg;
+    callback ed-seek(float);
+    callback ed-set-start(float);
+    callback ed-set-end(float);
+    callback ed-use-now(bool);
+    callback ed-times(string, string);
+    callback ed-mode(bool);
+    callback ed-save(bool);
+    callback ed-open();
+    callback ed-close();
+    callback ed-step(float);
     callback act(string, string);
     callback setting(string, string);
     callback clip-open(int);
@@ -484,6 +549,13 @@ export component App inherits Window {
             if root.capture-idx >= 0 {
                 root.hotkey-key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, e.modifiers.meta);
                 return accept;
+            }
+            if root.ed-visible && !root.confirm-visible && !root.rename-visible {
+                if e.text == Key.Escape { root.ed-close(); return accept; }
+                if e.text == Key.LeftArrow { root.ed-step(e.modifiers.shift ? -0.1 : -1.0); return accept; }
+                if e.text == Key.RightArrow { root.ed-step(e.modifiers.shift ? 0.1 : 1.0); return accept; }
+                if e.text == "i" || e.text == "[" { root.ed-use-now(true); return accept; }
+                if e.text == "o" || e.text == "]" { root.ed-use-now(false); return accept; }
             }
             if e.text == Key.Escape {
                 if root.rename-visible { root.rename-visible = false; return accept; }
@@ -912,6 +984,74 @@ export component App inherits Window {
                     alignment: end;
                     Btn { text: "Cancel"; clicked => { root.rename-visible = false; } }
                     Btn { text: "Save"; primary: true; clicked => { root.rename-visible = false; root.rename-ok(rn.text); } }
+                }
+            }
+        }
+    }
+
+    if root.ed-visible: Rectangle {
+        background: #000000d0;
+        TouchArea { }
+        Rectangle {
+            width: min(parent.width - 40px, 940px);
+            height: min(parent.height - 40px, 720px);
+            border-radius: 14px;
+            background: Pal.panel;
+            border-width: 1px;
+            border-color: Pal.line2;
+            VerticalLayout {
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: root.ed-name; color: Pal.text; font-size: 15px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Btn { text: "Close"; enabled: !root.ed-busy; clicked => { root.ed-close(); } }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: #050303;
+                    border-radius: 8px;
+                    clip: true;
+                    if root.ed-has-frame: Image { source: root.ed-frame; width: parent.width; height: parent.height; image-fit: contain; }
+                    if !root.ed-has-frame: Text { text: "Loading preview…"; color: Pal.dim; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Timeline {
+                    dur: root.ed-dur; start: root.ed-start; end: root.ed-end; pos: root.ed-pos;
+                    seek(t) => { root.ed-seek(t); }
+                    set-start(t) => { root.ed-set-start(t); }
+                    set-end(t) => { root.ed-set-end(t); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: root.ed-pos-text + " / " + root.ed-dur-text; color: Pal.dim; font-size: 12px; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text { text: root.ed-sum; color: Pal.text; font-size: 12px; vertical-alignment: center; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Lbl { text: "Start"; vertical-alignment: center; }
+                    Field { width: 90px; text <=> root.ed-start-text; accepted(t) => { root.ed-times(t, root.ed-end-text); } }
+                    Btn { text: "Use now"; height: 32px; clicked => { root.ed-use-now(true); } }
+                    Rectangle { width: 10px; }
+                    Lbl { text: "End"; vertical-alignment: center; }
+                    Field { width: 90px; text <=> root.ed-end-text; accepted(t) => { root.ed-times(root.ed-start-text, t); } }
+                    Btn { text: "Use now"; height: 32px; clicked => { root.ed-use-now(false); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Seg { width: 190px; options: ["precise", "fast"]; labels: ["Precise", "Fast"]; current: root.ed-precise ? "precise" : "fast"; picked(v) => { root.ed-mode(v == "precise"); } }
+                }
+                Text {
+                    text: root.ed-precise ? "Precise: exact to the frame. The clip is re-encoded, so it takes a little longer." : "Fast: instant and lossless, but the start can snap back to the previous keyframe (up to about 2 s early).";
+                    color: Pal.dim; font-size: 11px; wrap: word-wrap;
+                }
+                Text { text: "Click or drag the timeline to scrub. Arrow keys step 1 s (Shift: 0.1 s). I / O set start and end. Use Open in player for playback with sound."; color: Pal.dim; font-size: 11px; wrap: word-wrap; }
+                if root.ed-msg != "": Text { text: root.ed-msg; color: Pal.amber; font-size: 12px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Btn { text: "Open in player"; clicked => { root.ed-open(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.ed-busy: Text { text: "Trimming…"; color: Pal.amber; font-size: 13px; vertical-alignment: center; }
+                    Btn { text: "Replace original"; danger: true; enabled: !root.ed-busy; clicked => { root.ed-save(true); } }
+                    Btn { text: "Save as new"; primary: true; enabled: !root.ed-busy; clicked => { root.ed-save(false); } }
                 }
             }
         }

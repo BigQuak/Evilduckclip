@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-ui]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -24,7 +24,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
+          workspaces: |
+            core
+            gui
       - name: Build
         run: cargo build --release
       - name: Test
@@ -49,22 +51,24 @@ jobs:
           workspaces: |
             core
             ui
+            gui
       - name: System packages
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libpipewire-0.3-dev libx11-dev libxrandr-dev \
-            libglib2.0-dev pkg-config build-essential
+            libglib2.0-dev libfontconfig1-dev libxkbcommon-dev pkg-config build-essential
       - name: Build the daemon and the window helper
         run: |
           cargo build --release --manifest-path core/Cargo.toml
           cargo build --release --manifest-path ui/Cargo.toml
+          cargo build --release --manifest-path gui/Cargo.toml
       - name: Test
         run: cargo test --release --manifest-path core/Cargo.toml
       - name: Build the AppImage
         run: |
           rm -rf AppDir && cp -r packaging/AppDir AppDir
           mkdir -p AppDir/usr/bin
-          cp core/target/release/evilduckclip ui/target/release/evilduckclip-ui AppDir/usr/bin/
+          cp core/target/release/evilduckclip ui/target/release/evilduckclip-ui gui/target/release/evilduckclip-gui AppDir/usr/bin/
           cp AppDir/evilduckclip.png AppDir/.DirIcon
           curl -fsSL -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           chmod +x appimagetool
@@ -82,7 +86,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: core
+          workspaces: |
+            core
+            gui
       - name: Build (as an old build number so the updater has something to update to)
         working-directory: core
         env:
