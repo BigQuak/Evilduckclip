@@ -162,7 +162,7 @@ pub fn open_wayland(data_dir: &std::path::Path, game: bool, cursor: bool, fps: i
 }
 
 pub fn way_input(w: &WaySrc, fps: i64) -> Vec<String> {
-    ["-f", "rawvideo", "-pix_fmt", &w.pix, "-video_size", &format!("{}x{}", w.w, w.h), "-thread_queue_size", "16", "-framerate", &fps.to_string(), "-i", "pipe:3"]
+    ["-f", "rawvideo", "-pix_fmt", &w.pix, "-video_size", &format!("{}x{}", w.w, w.h), "-thread_queue_size", "4", "-framerate", &fps.to_string(), "-i", "pipe:3"]
         .iter().map(|s| s.to_string()).collect()
 }
 
