@@ -220,6 +220,12 @@ fn handle(mut s: TcpStream) {
             let html = INDEX.replacen("__TOKEN__", &a.token, 1);
             send(&mut s, 200, "text/html; charset=utf-8", &[("Cache-Control", "no-store".into())], html.as_bytes());
         }
+        "/api/boot" => {
+            if req.headers.get("x-gsr").map(|v| v.as_str()) != Some("1") {
+                return text_resp(&mut s, 403, "forbidden");
+            }
+            json_resp(&mut s, &json!({"token": a.token}))
+        }
         "/api/state" => json_resp(&mut s, &state()),
         "/api/devices" => json_resp(&mut s, &json!({"audio": a.audio_devices(q("refresh") == "1")})),
         "/api/delete" => {
