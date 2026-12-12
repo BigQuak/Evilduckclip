@@ -1,0 +1,81 @@
+[17:28:45] OS: Microsoft Windows NT 10.0.26100.0  screen: {X=0,Y=0,Width=1024,Height=768}  monitors: 1
+[17:28:45] exe: D:\a\Evilduckclip\Evilduckclip/testrun/EvilDuckClip-test.exe size=1238016
+[17:28:45] version flag: 
+[17:28:52] PASS app starts and API answers version=4.11.2
+[17:28:52] ffmpeg found=False path= err=''
+[17:28:58] screenshot 01_after_start (1024x768)
+[17:28:58] PROCESSES:
+EvilDuckClip-test.exe pid=4252 ws=12.3MB priv=2.5MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" 
+EvilDuckClip-test.exe pid=3636 ws=26.1MB priv=4.0MB hwnd=589850 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+[17:28:58] WINDOWS:
+EvilDuckClip-test title='EvilDuckClip' visible=True rect=20,30 1000x717
+[17:28:58] calling the app's own ffmpeg installer
+[17:29:16] PASS app installs ffmpeg itself path=C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe err='ffmpeg is not installed'
+[17:29:17] encoder='libx264' available=libsvtav1,libx264,libx265 noDdagrab=False hw={"available":["libsvtav1","libx264","libx265"],"blackout":false,"captureMode":"","cmdHint":"","detecting":false,"encKinds":[{"kind":"cpu","label":"CPU software (INTEL(R) XEON(R) PLATINUM 8573C)"}],"encoder":"libx264","error":"ffmpeg is not installed","ffmpeg":true,"ffmpegPath":"C:\\Users\\runneradmin\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe","hardware":"GPU: Microsoft Hyper-V Video   |   CPU: INTEL(R) XEON(R) PLATINUM 8573C","hotkeyBad":[],"hotkeyLabels":{"overlay":"Alt+Z","record":"Alt+F9","replay":"Alt+Shift+F10","save":"Alt+F10","shot":"Alt+F1"},"installing":false,"lastKey":"","lastKeyAgo":-1,"monitorNames":["Display 1 - 1024x768 (main)"],"monitors":1,"noDdagrab":false,"perfNote":"","record":{"elapsed":0,"running":false},"replay":{"running":false,"seconds":60},"replayWarm":0,"settings":{"aliases":{},"appFolders":true,"audioDevice":"","bitrate":33,"blacklist":[],"capture":"screen","codec":"h264","cursor":true,"encoder":"auto","fps":60,"hotkeyCustom":["","","","",""],"hotkeys":"auto","lightCapture":false,"monitor":0,"noIndicator":false,"outputDir":"C:\\Users\\runneradmin\\Videos\\EvilDuckClip","quality":"very_high","replayAuto":true,"replaySeconds":60,"resolution":"native","runAtStartup":false,"sounds":true},"shortcuts":"","target":{"exe":"","name":"Desktop"},"toast":{"id":1,"kind":"ok","text":"ffmpeg installed"},"version":"4.11.2","wayland":false,"window":{"maximized":false},"windows":true}
+[17:29:17] PASS encoder detected 
+[17:29:17] screenshot 02_ui_ready (1024x768)
+[17:29:19] after MIN:
+
+[17:29:19] PASS minimise keeps app alive 
+[17:29:19] PASS api still answers after minimise 
+[17:29:19] screenshot 03_after_minimise (1024x768)
+[17:29:21] after SHOW:
+EvilDuckClip-test title='EvilDuckClip' visible=True rect=20,30 1000x717
+[17:29:21] screenshot 04_after_show (1024x768)
+[17:29:21] edge pixels left of window at y=388 (x from window left minus 6): 14=(162,201,227) 15=(162,203,229) 16=(157,202,229) 17=(145,200,230) 18=(133,195,226) 19=(122,191,222) 20=(85,45,45) 21=(13,8,8) 22=(12,7,7) 23=(13,8,8) 24=(12,7,7) 25=(13,8,8) 26=(12,7,7)
+[17:29:21] WINDOW GEOMETRY: window=(20,30,1020,747) client=1000x717 clientOrigin=(20,30) regionType=0 regionBox=(0,0,0,0)
+   child WRY_WEBVIEW: (20,30,1020,747)
+   child Chrome_WidgetWin_0: (20,30,1020,747)
+   child Chrome_WidgetWin_1: (20,30,1020,747)
+   child Chrome_RenderWidgetHostHWND: (20,30,1020,747)
+   child Intermediate D3D Window: (20,30,1020,747)
+[17:29:23] after MAX: maximized=
+[17:29:23] screenshot 05_maximised (1024x768)
+[17:29:25] after restore: maximized=
+[17:29:25] screenshot 06_restored (1024x768)
+[17:29:28] screenshot 07a_tray_overflow (1024x768)
+[17:29:28] tray/taskbar buttons named EvilDuck*: EvilDuckClip [SystemTray.NormalButton]; EvilDuckClip - 1 running window [Taskbar.TaskListButtonAutomationPeer]; Quit EvilDuckClip and stop everything [icon-btn]
+[17:29:28] PASS tray icon is present (heuristic)
+[17:29:30] screenshot 07_toast (1024x768)
+[17:29:49] PASS replay running err=''
+[17:29:49] PROCESSES during replay:
+EvilDuckClip-test.exe pid=4252 ws=17.6MB priv=3.6MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" 
+EvilDuckClip-test.exe pid=4372 ws=27.2MB priv=4.0MB hwnd=197160 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+ffmpeg.exe pid=9120 ws=53.8MB priv=66.0MB hwnd=0 :: "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe" -hide_banner -loglevel error -stats -stats_period 5 -y -f gdigrab -framerate 30 -draw_mouse 1 -rtbufsize 64M -offset_x 0 -offset_y 0 -video_size 1024x768 -i desktop -filter_complex [0:v]format=yuv420p[v] -map [v] -fps_mode:v cfr -c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 14475k -maxrate 21712k -bufsize 28949k -g 120 -force_key_frames expr:gte(t,n_forced*2) -f segment -segment_time 2 -segment_wrap 33 -segment_format mpegts seg%04d.ts
+[17:29:59] CPU over 10 s while replaying (percent of one core): EvilDuckClip-test:0.0% EvilDuckClip-test:0.0% ffmpeg:38.1%  cores=4
+[17:30:06] PASS replay saved a clip {"fav":false,"folder":"Desktop","kind":"replay","name":"Replay_2026-12-12_17-29-59.mp4","path":"Desktop/Replay_2026-12-12_17-29-59.mp4","sizeMB":2.9,"when":"12 Dec 17:30"}
+[17:30:06] clip C:\Users\runneradmin\Videos\EvilDuckClip\Desktop\Replay_2026-12-12_17-29-59.mp4 2995 KB
+[17:30:06] video packets/avg_frame_rate: 30/1,720
+
+[17:30:06] h264,1024,768
+24.000000
+
+[17:30:11] PASS screenshot taken Screenshot_2026-12-12_17-30-06.png
+[17:30:19] PASS recording runs err=''
+[17:30:26] PASS recording stops err=''
+[17:30:26] PASS recording listed 
+[17:30:41] PASS resolution selector scales the clip to 720p got '960,720' mode=slow (GDI)
+[17:30:42] PASS trim works {"ok":true,"path":"Desktop\\Replay_2026-12-12_17-29-59_trim.mp4"}
+[17:30:42] PASS app has Alt+F10 registered (others cannot take it) RegisterHotKey from outside returned False, GetLastError=1409 (1409 means already registered)
+[17:30:42] synthetic-key sanity check (own Alt+F7 hotkey, registered=True): WM_HOTKEY received=True
+[17:30:42] state before hotkeys: replay={"running":true,"seconds":60} record={"elapsed":0,"running":false}
+[17:30:50] PASS hotkey Alt+F1 takes a screenshot clips 5 -> 6
+[17:30:56] PASS hotkey Alt+F9 starts recording record={"elapsed":6,"running":true}
+[17:31:01] PASS hotkey Alt+F9 stops recording 
+[17:31:16] hotkey Alt+F10: clips before=7 after=8 lastKey=
+[17:31:16] PASS global hotkey saves replay (synthetic keys; may not reach RegisterHotKey)
+[17:31:16] final error='' hotkeyBad= labels={"overlay":"Alt+Z","record":"Alt+F9","replay":"Alt+Shift+F10","save":"Alt+F10","shot":"Alt+F1"} shortcuts=""
+[17:31:16] screenshot 08_end_of_capture (1024x768)
+[17:31:16] MEMORY at end:
+EvilDuckClip-test.exe pid=4252 ws=17.0MB priv=3.5MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" 
+EvilDuckClip-test.exe pid=4372 ws=26.8MB priv=3.9MB hwnd=197160 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+ffmpeg.exe pid=9120 ws=54.2MB priv=69.1MB hwnd=0 :: "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe" -hide_banner -loglevel error -stats -stats_period 5 -y -f gdigrab -framerate 30 -draw_mouse 1 -rtbufsize 64M -offset_x 0 -offset_y 0 -video_size 1024x768 -i desktop -filter_complex [0:v]format=yuv420p[v] -map [v] -fps_mode:v cfr -c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 14475k -maxrate 21712k -bufsize 28949k -g 120 -force_key_frames expr:gte(t,n_forced*2) -f segment -segment_time 2 -segment_wrap 33 -segment_format mpegts seg%04d.ts
+[17:31:22] PASS update check finds a release {"current":1,"latest":32,"msg":"","state":"available"}
+[17:31:35] after update: {"current":32,"latest":32,"msg":"","state":"uptodate"}
+[17:31:35] PASS update replaced exe and restarted hash 8E3DD8C3 -> 080B61CE, api back=True, old exists=False
+[17:31:40] screenshot 09_after_update (1024x768)
+[17:31:40] after update procs:
+EvilDuckClip-test.exe pid=3336 ws=12.9MB priv=2.6MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe"
+EvilDuckClip-test.exe pid=4144 ws=25.8MB priv=3.8MB hwnd=197146 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+[17:31:43] leftover processes after quit: 0
+[17:31:43] TOTAL FAILURES: 0

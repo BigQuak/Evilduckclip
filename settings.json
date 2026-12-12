@@ -1,0 +1,30 @@
+{
+  "fps": 60,
+  "codec": "h264",
+  "quality": "very_high",
+  "bitrate": 33,
+  "resolution": "native",
+  "encoder": "auto",
+  "replaySeconds": 60,
+  "monitor": 0,
+  "audioDevice": "",
+  "cursor": true,
+  "sounds": true,
+  "noIndicator": false,
+  "outputDir": "C:\\Users\\runneradmin\\Videos\\EvilDuckClip",
+  "hotkeys": "auto",
+  "hotkeyCustom": [
+    "Ctrl+Shift+F8",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "capture": "screen",
+  "appFolders": true,
+  "aliases": {},
+  "blacklist": [],
+  "runAtStartup": false,
+  "lightCapture": false,
+  "replayAuto": true
+}

@@ -1,0 +1,1 @@
+[2026-12-12 17:29:34] replay capture failed, switching to the compatibility path: Device creation failed: -1313558101. |  | Failed to set value 'd3d11va' for option 'init_hw_device': Unknown error occurred |  | Error parsing global options: Unknown error occurred
