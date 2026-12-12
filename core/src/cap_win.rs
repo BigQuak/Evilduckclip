@@ -49,8 +49,8 @@ impl App {
         (format!("ddagrab=output_idx={}:framerate={}:draw_mouse={}{}", idx, fps, if s.cursor { 1 } else { 0 }, extra), note)
     }
 
-    /// Which monitor (width, height) the capture is meant to show.
-    fn want_size(&self, s: &Settings) -> (i32, i32) {
+    /// Which monitor (index, width, height) the capture is meant to show.
+    fn want_monitor(&self, s: &Settings) -> (usize, i32, i32) {
         let mons = monitor_rects();
         let mut i = if s.monitor >= 0 && (s.monitor as usize) < mons.len() { s.monitor as usize } else { 0 };
         if s.capture == "game" {
@@ -58,21 +58,23 @@ impl App {
                 i = monitor_index_at(gx + gw / 2, gy + gh / 2).min(mons.len() - 1);
             }
         }
-        (mons[i][2], mons[i][3])
+        (i, mons[i][2], mons[i][3])
     }
 
-    /// Try every (graphics adapter, output) pair the capture API offers and pick the one whose size matches the monitor.
+    /// Try every (graphics adapter, output) pair the capture API offers, for about a second each so that "access lost"
+    /// errors show up, and pick the one that belongs to the wanted monitor.
     fn probe_outputs(&self, s: &Settings) {
-        let (ww, wh) = self.want_size(s);
+        let (widx, ww, wh) = self.want_monitor(s);
+        let mons = monitor_rects();
         let mut found: Vec<(i32, i32, i32, i32)> = vec![];
         'ad: for a in 0..3 {
             for o in 0..4 {
-                let src = format!("ddagrab=output_idx={}:framerate=5,hwdownload,format=bgra[v]", o);
+                let src = format!("ddagrab=output_idx={}:framerate=30,hwdownload,format=bgra[v]", o);
                 let dev = if a == 0 { "d3d11va".to_string() } else { format!("d3d11va=dx:{}", a) };
-                let (out, ok) = self.run_ff(Duration::from_secs(10), &sv(&["-hide_banner", "-init_hw_device", &dev,
-                    "-filter_complex", &src, "-map", "[v]", "-frames:v", "1", "-f", "null", "-"]));
+                let (out, ok) = self.run_ff(Duration::from_secs(12), &sv(&["-hide_banner", "-init_hw_device", &dev,
+                    "-filter_complex", &src, "-map", "[v]", "-frames:v", "20", "-f", "null", "-"]));
                 let low = out.to_lowercase();
-                if ok {
+                if ok && !low.contains("887a") && !low.contains("acquirenextframe failed") {
                     let mut size = (0, 0);
                     for line in out.lines().filter(|l| l.contains("Video:")) {
                         for tok in line.split(|c: char| c == ' ' || c == ',' || c == '[') {
@@ -93,12 +95,16 @@ impl App {
                 }
             }
         }
-        let pick = found.iter().find(|f| f.2 == ww && f.3 == wh).or(found.first()).copied();
-        self.log_line(&format!("capture probe: wanted {}x{}, found {:?}, using {:?}", ww, wh, found, pick));
+        // candidates of the right size; with several identical monitors, take the one at the same rank
+        let cands: Vec<(i32, i32, i32, i32)> = found.iter().filter(|f| f.2 == ww && f.3 == wh).copied().collect();
+        let rank = mons.iter().take(widx).filter(|m| m[2] == ww && m[3] == wh).count();
+        let pick = if cands.is_empty() { found.first().copied() } else { Some(cands[rank.min(cands.len() - 1)]) };
+        self.log_line(&format!("capture probe: wanted monitor {} ({}x{}), found {:?}, using {:?}", widx, ww, wh, found, pick));
         let mut g = self.m.lock().unwrap();
         if let Some((a, o, _, _)) = pick {
             g.dd_adapter = a;
             g.dd_out = o;
+            g.dd_sys = true; // two graphics adapters: the encoder usually cannot read the capture adapter's frames directly
         } else {
             g.conv_cpu = true; // nothing works through the fast API: use the slower path
             g.conv_at = Some(Instant::now());
