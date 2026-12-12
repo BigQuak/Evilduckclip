@@ -176,6 +176,7 @@ pub fn state() -> Value {
     o.insert("window".into(), json!({"maximized": ui_maximized()}));
     let wl = is_wayland();
     o.insert("wayland".into(), json!(wl));
+    o.insert("windows".into(), json!(cfg!(windows)));
     o.insert("cmdHint".into(), json!(if wl { crate::keys::cmd_hint() } else { String::new() }));
     let (mut name, mut exe) = (DESKTOP.to_string(), String::new());
     if !cur.is_empty() {

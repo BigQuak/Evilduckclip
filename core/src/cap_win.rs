@@ -189,6 +189,9 @@ impl App {
                     inputs.extend(sv(&["-init_hw_device", "qsv=qs", "-filter_hw_device", "qs"]));
                 }
                 "cpu" => chain += ",format=yuv420p",
+                // efficient capture: hand NVENC the BGRA frames as they are and let the GPU convert them,
+                // instead of converting every frame on the CPU first (the expensive part of the copy path)
+                "nvenc" if s.light_capture => {}
                 _ => chain += ",format=nv12",
             }
         } else {
