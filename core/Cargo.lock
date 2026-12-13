@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "evilduckclip"
-version = "4.11.2"
+version = "5.0.1"
 dependencies = [
  "cc",
  "evilduckclip-gui",
@@ -3660,6 +3660,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
