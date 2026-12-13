@@ -575,7 +575,7 @@ component WinBtn inherits Rectangle {
 
 component Glow inherits Rectangle {
     in property <color> c;
-    background: @radial-gradient(circle, c 0%, #00000000 100%);
+    background: @radial-gradient(circle, c 0%, c.with-alpha(0.0) 62%);
 }
 
 export component App inherits Window {

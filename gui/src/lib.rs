@@ -65,6 +65,16 @@ fn grab_frame(ff: &str, url: &str, t: f64) -> Option<SharedPixelBuffer<Rgba8Pixe
 fn off(s: &str) -> String { if s.is_empty() { "Off".into() } else { s.into() } }
 const HOTKEYS: [(&str, &str); 6] = [("auto","Automatic"),("quak","Quak (Ctrl+Z show/hide, Alt+Shift+S save replay, others default)"),("murphycuteboy","Murphycuteboy (= save replay, Ctrl+Z show/hide)"),("shadowplay","ShadowPlay style (Alt+Z, F9, F10, F1)"),("ctrlshift","Ctrl+Shift+F8 to F12"),("custom","Custom...")];
 fn ss(s: &str) -> SharedString { SharedString::from(s) }
+thread_local! { static LISTS: RefCell<HashMap<&'static str, Vec<String>>> = RefCell::new(HashMap::new()); }
+thread_local! { static CLIPS: RefCell<Option<Rc<VecModel<Clip>>>> = RefCell::new(None); }
+/// Only hands back a new model when the list really changed, so the UI is not rebuilt (and scroll positions and
+/// half-finished clicks are not lost) on every poll.
+fn strs_if(key: &'static str, v: Vec<String>) -> Option<ModelRc<SharedString>> {
+    let same = LISTS.with(|l| l.borrow().get(key).map(|o| *o == v).unwrap_or(false));
+    if same { return None; }
+    LISTS.with(|l| l.borrow_mut().insert(key, v.clone()));
+    Some(strs(v))
+}
 fn strs(v: Vec<String>) -> ModelRc<SharedString> { ModelRc::new(VecModel::from(v.into_iter().map(|s| SharedString::from(s)).collect::<Vec<_>>())) }
 fn s_of(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
 
@@ -156,7 +166,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     };
     let wl = s["wayland"].as_bool().unwrap_or(false);
     let mcur = mons.get(st["monitor"].as_u64().unwrap_or(0) as usize).cloned().unwrap_or_default();
-    ui.set_monitors(strs(if wl { vec![] } else { mons }));
+    if let Some(m) = strs_if("monitors", if wl { vec![] } else { mons }) { ui.set_monitors(m); }
     ui.set_monitor_cur(ss(&mcur));
     ui.set_capture(ss(&s_of(&st["capture"])));
     ui.set_quality(ss(&s_of(&st["quality"])));
@@ -169,7 +179,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
         let hw = s["encKinds"].as_array().map(|a| a.iter().any(|x| s_of(&x["kind"]) != "cpu")).unwrap_or(false);
         if avail.is_empty() || avail.iter().any(|a| a == enc) || hw || k == "h264" { cods.push(k.to_string()); labs.push(l.to_string()); }
     }
-    ui.set_codecs(strs(cods)); ui.set_codec_labels(strs(labs));
+    if let Some(m) = strs_if("codecs", cods) { ui.set_codecs(m); } if let Some(m) = strs_if("codec_labels", labs) { ui.set_codec_labels(m); }
     ui.set_codec(ss(&s_of(&st["codec"])));
     let mut enc_labels = vec!["Automatic (best available)".to_string()];
     let mut ecur = enc_labels[0].clone();
@@ -180,7 +190,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
             enc_labels.push(l);
         }
     }
-    ui.set_encoders(strs(enc_labels)); ui.set_encoder_cur(ss(&ecur));
+    if let Some(m) = strs_if("encoders", enc_labels) { ui.set_encoders(m); } ui.set_encoder_cur(ss(&ecur));
     ui.set_replay_secs(ss(&st["replaySeconds"].as_i64().unwrap_or(60).to_string()));
     let rs = st["replaySeconds"].as_i64().unwrap_or(60);
     ui.set_len_out(ss(&if rs < 60 { format!("{} sec", rs) } else { format!("{} min{}", rs / 60, if rs % 60 != 0 { format!(" {} s", rs % 60) } else { String::new() }) }));
@@ -188,7 +198,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     aud.extend(c.audio.iter().cloned());
     let acur = s_of(&st["audioDevice"]);
     if !acur.is_empty() && !aud.contains(&acur) { aud.push(acur.clone()); }
-    ui.set_audio_devs(strs(aud));
+    if let Some(m) = strs_if("audio_devs", aud) { ui.set_audio_devs(m); }
     ui.set_audio_cur(ss(if acur.is_empty() { "No audio" } else { &acur }));
     ui.set_cursor(st["cursor"].as_bool().unwrap_or(true));
     ui.set_show_light(s["wayland"].as_bool().unwrap_or(false) || s["windows"].as_bool().unwrap_or(false));
@@ -200,7 +210,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_folders(st["appFolders"].as_bool().unwrap_or(true));
     let exe = s_of(&s["target"]["exe"]);
     ui.set_alias(ss(st["aliases"][&exe].as_str().unwrap_or("")));
-    ui.set_blacklist(strs(st["blacklist"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default()));
+    if let Some(m) = strs_if("blacklist", st["blacklist"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default()) { ui.set_blacklist(m); }
     ui.set_hotkeys(ss(&s_of(&st["hotkeys"])));
     {
         let rp = s["replay"]["running"].as_bool().unwrap_or(false);
@@ -223,11 +233,11 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
         ui.set_black_out(ss(&if s["blackout"].as_bool().unwrap_or(false) { "- hiding now" } else { "" }));
         let names: Vec<String> = HOTKEYS.iter().map(|h| h.1.to_string()).collect();
         let cur = HOTKEYS.iter().find(|h| h.0 == s_of(&st["hotkeys"])).map(|h| h.1).unwrap_or("Automatic");
-        ui.set_hotkey_names(strs(names)); ui.set_hotkeys_cur(ss(cur));
+        if let Some(m) = strs_if("hotkey_names", names) { ui.set_hotkey_names(m); } ui.set_hotkeys_cur(ss(cur));
     }
     let mut ck: Vec<String> = st["hotkeyCustom"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default();
     ck.resize(5, String::new());
-    ui.set_custom_keys(strs(ck));
+    if let Some(m) = strs_if("custom_keys", ck) { ui.set_custom_keys(m); }
     ui.set_out_dir(ss(&s_of(&st["outputDir"])));
     // update button
     let u = &c.upd;
@@ -272,7 +282,11 @@ fn refresh_model(ui: &App, c: &Ctx) {
             thumb: th.cloned().unwrap_or_default(), has_thumb: th.is_some(), sel: c.sel.contains(&p),
         }
     }).collect();
-    ui.set_clips(ModelRc::new(VecModel::from(v)));
+    let model = CLIPS.with(|m| m.borrow().clone());
+    if let Some(model) = model {
+        if model.row_count() != v.len() { model.set_vec(v); }
+        else { for (i, row) in v.into_iter().enumerate() { if model.row_data(i).map(|o| o != row).unwrap_or(true) { model.set_row_data(i, row); } } }
+    }
     ui.set_sel_count(c.sel.len() as i32);
 }
 
@@ -327,6 +341,9 @@ pub fn run_ui(args: Vec<String>) {
     if args.len() >= 4 {
         if let (Ok(w), Ok(h)) = (args[2].parse::<f32>(), args[3].parse::<f32>()) { ui.window().set_size(slint::LogicalSize::new(w.max(900.0), h.max(600.0))); }
     }
+    let clips_model = Rc::new(VecModel::<Clip>::default());
+    ui.set_clips(ModelRc::from(clips_model.clone()));
+    CLIPS.with(|m| *m.borrow_mut() = Some(clips_model));
     let (tx_thumb, rx_thumb) = mpsc::channel::<(String, String)>();
     let (tx_frame, rx_frame) = mpsc::channel::<(String, String, f64)>();
     {
