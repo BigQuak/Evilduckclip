@@ -359,7 +359,8 @@ unsafe fn run(
         }
     }
     let _ = enc.t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
-    let _ = enc.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+    let _ = enc.t.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    drop(enc); // release the encoder before Media Foundation is shut down
     SelectObject(mem, old);
     let _ = DeleteObject(bmp);
     let _ = DeleteDC(mem);

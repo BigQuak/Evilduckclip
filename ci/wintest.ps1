@@ -215,13 +215,14 @@ try {
     L "native clip $($nc.FullName) $([int]($nc.Length/1KB)) KB"
     $ffm = $st.ffmpegPath
     if ($ffm -and (Test-Path $ffm)) {
-      $dec = & $ffm -v error -i $nc.FullName -f null - 2>&1 | Out-String
+      $dec = & $ffm -v error -i $nc.FullName -fps_mode passthrough -f null - 2>&1 | Out-String
       CK "built-in engine: clip decodes cleanly" ([string]::IsNullOrWhiteSpace($dec)) $dec
       $fp = Join-Path (Split-Path $ffm) "ffprobe.exe"
       if (Test-Path $fp) { L (& $fp -v error -show_entries "format=duration:stream=codec_name,width,height,nb_frames" -of csv=p=0 $nc.FullName 2>&1 | Out-String) }
     }
   }
   [void](Post "/api/replay/stop"); Start-Sleep 3
+  CK "built-in engine: app survives stopping it" ($null -ne (Wait-Api 5))
   $ns.nativeEngine = $false
   [void](Post "/api/settings" $ns)
 } catch { L "built-in engine test crashed: $_" }
