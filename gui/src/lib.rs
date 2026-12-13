@@ -41,7 +41,8 @@ fn ed_sync(ui: &App, e: &Ed) {
     ui.set_ed_dur(e.dur.max(0.1) as f32); ui.set_ed_start(e.start as f32); ui.set_ed_end(e.end as f32); ui.set_ed_pos(e.pos as f32);
     ui.set_ed_pos_text(ss(&fmt_t1(e.pos))); ui.set_ed_dur_text(ss(&fmt_t1(e.dur)));
     ui.set_ed_start_text(ss(&fmt_t1(e.start))); ui.set_ed_end_text(ss(&fmt_t1(e.end)));
-    ui.set_ed_sum(ss(&if e.dur > 0.0 { format!("Keeping {} of {}", fmt_t1(e.end - e.start), fmt_t1(e.dur)) } else { String::new() }));
+    ui.set_ed_keep(ss(&if e.dur > 0.0 { fmt_t1(e.end - e.start) } else { String::new() }));
+    ui.set_ed_of(ss(&if e.dur > 0.0 { format!("of {}", fmt_t1(e.dur)) } else { String::new() }));
     ui.set_ed_precise(e.precise); ui.set_ed_busy(e.busy);
 }
 fn ed_frame(c: &Ctx) {
@@ -61,6 +62,8 @@ fn grab_frame(ff: &str, url: &str, t: f64) -> Option<SharedPixelBuffer<Rgba8Pixe
     decode_jpeg(&out.stdout)
 }
 
+fn off(s: &str) -> String { if s.is_empty() { "Off".into() } else { s.into() } }
+const HOTKEYS: [(&str, &str); 6] = [("auto","Automatic"),("quak","Quak (Ctrl+Z show/hide, Alt+Shift+S save replay, others default)"),("murphycuteboy","Murphycuteboy (= save replay, Ctrl+Z show/hide)"),("shadowplay","ShadowPlay style (Alt+Z, F9, F10, F1)"),("ctrlshift","Ctrl+Shift+F8 to F12"),("custom","Custom...")];
 fn ss(s: &str) -> SharedString { SharedString::from(s) }
 fn strs(v: Vec<String>) -> ModelRc<SharedString> { ModelRc::new(VecModel::from(v.into_iter().map(|s| SharedString::from(s)).collect::<Vec<_>>())) }
 fn s_of(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
@@ -81,7 +84,7 @@ fn parse_len(t: &str) -> Option<i64> {
     let m = match unit.chars().next() { None | Some('s') => 1.0, Some('m') => 60.0, Some('h') => 3600.0, _ => return None };
     Some((n * m).round() as i64)
 }
-fn fmt_t(sec: i64) -> String { format!("{}:{:02}", sec / 60, sec % 60) }
+fn fmt_t(sec: i64) -> String { format!("{:02}:{:02}", sec / 60, sec % 60) }
 
 fn post(api: &Api, path: &str, body: Value) {
     let api = api.clone();
@@ -92,7 +95,28 @@ fn post(api: &Api, path: &str, body: Value) {
 fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     let st = &s["settings"];
     ui.set_version(ss(&s_of(&s["version"])));
-    ui.set_encoder_line(ss(&s_of(&s["hardware"])));
+    let enc_raw = s_of(&s["encoder"]);
+    let detecting = s["detecting"].as_bool().unwrap_or(false);
+    let pretty = match enc_raw.as_str() {
+        "h264_nvenc" => "NVIDIA NVENC H.264", "hevc_nvenc" => "NVIDIA NVENC HEVC", "av1_nvenc" => "NVIDIA NVENC AV1",
+        "h264_vaapi" => "VAAPI H.264", "hevc_vaapi" => "VAAPI HEVC", "av1_vaapi" => "VAAPI AV1",
+        "libx264" => "CPU x264", "libx265" => "CPU x265", "libsvtav1" => "CPU SVT-AV1", o => o,
+    }.to_string();
+    let pretty = if detecting { "Detecting encoders...".to_string() } else if !pretty.is_empty() { pretty }
+        else if s["ffmpeg"].as_bool().unwrap_or(true) { "No working encoder for these settings".to_string() } else { "ffmpeg not found".to_string() };
+    ui.set_enc_pretty(ss(&pretty));
+    ui.set_detecting(detecting);
+    let canc = s["ffmpeg"].as_bool().unwrap_or(true) && !s["noDdagrab"].as_bool().unwrap_or(false);
+    ui.set_can_capture(canc);
+    let (bt, bb) = if !s["ffmpeg"].as_bool().unwrap_or(true) {
+        if s["installing"].as_bool().unwrap_or(false) { ("Installing ffmpeg... this can take a few minutes (about 80 MB).".to_string(), String::new()) } else { ("ffmpeg is required for recording and was not found.".to_string(), "Install ffmpeg automatically".to_string()) }
+    } else if s["noDdagrab"].as_bool().unwrap_or(false) {
+        ("Your ffmpeg is too old for screen capture (version 6.1 or newer is needed).".to_string(), if s["installing"].as_bool().unwrap_or(false) { String::new() } else { "Install a newer ffmpeg".to_string() })
+    } else if !s_of(&s["notice"]).is_empty() { (s_of(&s["notice"]), String::new()) }
+    else if s["hotkeyBad"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+        (format!("These hotkeys are used by another program and won't work: {}. Pick different ones under Settings > Hotkeys, or use the buttons.", s["hotkeyBad"].as_array().unwrap().iter().map(s_of).collect::<Vec<_>>().join(", ")), String::new())
+    } else { (String::new(), String::new()) };
+    ui.set_banner_text(ss(&bt)); ui.set_banner_btn(ss(&bb));
     ui.set_hardware(ss(&if s["hardware"].as_str().unwrap_or("").is_empty() { String::new() } else { format!("Detected: {}", s_of(&s["hardware"])) }));
     ui.set_replay_on(s["replay"]["running"].as_bool().unwrap_or(false));
     ui.set_replay_warm(s["replayWarm"].as_f64().unwrap_or(0.0) as f32);
@@ -101,30 +125,26 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_rec_on(rec);
     ui.set_rec_time(ss(&fmt_t(s["record"]["elapsed"].as_i64().unwrap_or(0))));
     ui.set_error(ss(&s_of(&s["error"])));
-    ui.set_ffmpeg_missing(!s["ffmpeg"].as_bool().unwrap_or(true));
-    ui.set_ffmpeg_installing(s["installing"].as_bool().unwrap_or(false));
-    ui.set_capture_mode(ss(&s_of(&s["captureMode"])));
     ui.set_perf_note(ss(&s_of(&s["perfNote"])));
     let hl = &s["hotkeyLabels"];
-    ui.set_hk_overlay(ss(&s_of(&hl["overlay"])));
-    ui.set_hk_record(ss(&s_of(&hl["record"])));
-    ui.set_hk_save(ss(&s_of(&hl["save"])));
-    ui.set_hk_shot(ss(&s_of(&hl["shot"])));
-    ui.set_hk_replay(ss(&s_of(&hl["replay"])));
+    ui.set_hk_overlay(ss(&off(&s_of(&hl["overlay"]))));
+    ui.set_hk_record(ss(&off(&s_of(&hl["record"]))));
+    ui.set_hk_save(ss(&off(&s_of(&hl["save"]))));
+    ui.set_hk_shot(ss(&off(&s_of(&hl["shot"]))));
+    ui.set_hk_replay(ss(&off(&s_of(&hl["replay"]))));
     let lk = s_of(&s["lastKey"]);
     ui.set_last_key(ss(&lk));
     ui.set_cmd_hint(ss(&s_of(&s["cmdHint"])));
     let tn = s_of(&s["target"]["name"]);
     ui.set_has_target(!tn.is_empty() && !s_of(&s["target"]["exe"]).is_empty());
     ui.set_target_name(ss(&tn));
-    ui.set_hk_bad(strs(s["hotkeyBad"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default()));
     // toast
     let id = s["toast"]["id"].as_i64().unwrap_or(0);
     if id != c.toast_id {
         c.toast_id = id;
         let t = s_of(&s["toast"]["text"]);
         if !t.is_empty() && c.toast_until.is_some() || (!t.is_empty() && id > 0 && c.state != Value::Null) {
-            ui.set_toast(ss(&t));
+            ui.set_toast(ss(&t)); ui.set_toast_kind(ss(&s_of(&s["toast"]["kind"])));
             c.toast_until = Some(std::time::Instant::now() + Duration::from_secs(4));
         }
     }
@@ -163,7 +183,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_encoders(strs(enc_labels)); ui.set_encoder_cur(ss(&ecur));
     ui.set_replay_secs(ss(&st["replaySeconds"].as_i64().unwrap_or(60).to_string()));
     let rs = st["replaySeconds"].as_i64().unwrap_or(60);
-    ui.set_len_custom_note(ss(&if [30, 60, 120, 300, 600].contains(&rs) { String::new() } else { format!("Current length: {}", fmt_len(rs)) }));
+    ui.set_len_out(ss(&if rs < 60 { format!("{} sec", rs) } else { format!("{} min{}", rs / 60, if rs % 60 != 0 { format!(" {} s", rs % 60) } else { String::new() }) }));
     let mut aud = vec!["No audio".to_string()];
     aud.extend(c.audio.iter().cloned());
     let acur = s_of(&st["audioDevice"]);
@@ -182,6 +202,29 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_alias(ss(st["aliases"][&exe].as_str().unwrap_or("")));
     ui.set_blacklist(strs(st["blacklist"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default()));
     ui.set_hotkeys(ss(&s_of(&st["hotkeys"])));
+    {
+        let rp = s["replay"]["running"].as_bool().unwrap_or(false);
+        let rl = st["replaySeconds"].as_i64().unwrap_or(60);
+        let fl = if rl < 60 { format!("{} sec", rl) } else { format!("{} min{}", rl / 60, if rl % 60 != 0 { format!(" {} s", rl % 60) } else { String::new() }) };
+        ui.set_replay_sub(ss(&if rp { format!("Buffering the last {}. Press save any time to keep it.", fl) } else { format!("Keeps the last {} so you can save it after the moment happens.", fl) }));
+        let game = s_of(&st["capture"]) == "game";
+        ui.set_rec_sub(ss(&if s["record"]["running"].as_bool().unwrap_or(false) { if game { "Recording the game window. Press stop to save the video." } else { "Recording your screen. Press stop to save the video." } } else if game { "Record just the game window until you stop." } else { "Record your whole screen until you stop. Great for longer sessions." }));
+        ui.set_cap_note(ss(&if wl { if game { "Your desktop will ask you to pick the game window each time recording starts." } else { "Your desktop asks which screen to share the first time, then remembers it." } }
+            else if game { "Records only the window of the game in front when you start. Best with borderless or windowed games. If no game is found it records the whole display." } else { "Records everything on the selected display." }));
+        let q = s_of(&st["quality"]);
+        ui.set_q_note(ss(&if q == "custom" { "Bitrate is for 1080p at 60 fps. Higher means sharper clips and bigger files.".to_string() } else {
+            let r = match q.as_str() { "medium" => 12, "high" => 20, "very_high" => 33, _ => 50 };
+            format!("About {} Mbps at 1080p 60 fps (scaled up for bigger screens, down for lower frame rates). Very high matches ShadowPlay.", r) }));
+        ui.set_next_folder(ss(&if st["appFolders"].as_bool().unwrap_or(true) { if tn.is_empty() { "Desktop".to_string() } else { tn.clone() } } else { String::new() }));
+        ui.set_target_exe(ss(&s_of(&s["target"]["exe"])));
+        let cm = s_of(&s["captureMode"]);
+        ui.set_capture_slow(cm.starts_with("slow"));
+        ui.set_capture_mode(ss(&cm));
+        ui.set_black_out(ss(&if s["blackout"].as_bool().unwrap_or(false) { "- hiding now" } else { "" }));
+        let names: Vec<String> = HOTKEYS.iter().map(|h| h.1.to_string()).collect();
+        let cur = HOTKEYS.iter().find(|h| h.0 == s_of(&st["hotkeys"])).map(|h| h.1).unwrap_or("Automatic");
+        ui.set_hotkey_names(strs(names)); ui.set_hotkeys_cur(ss(cur));
+    }
     let mut ck: Vec<String> = st["hotkeyCustom"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default();
     ck.resize(5, String::new());
     ui.set_custom_keys(strs(ck));
@@ -281,6 +324,9 @@ pub fn run_ui(args: Vec<String>) {
     let Some(api) = api::boot(&addr) else { eprintln!("cannot reach the EvilDuckClip service at {addr}"); std::process::exit(2) };
 
     let ui = App::new().unwrap();
+    if args.len() >= 4 {
+        if let (Ok(w), Ok(h)) = (args[2].parse::<f32>(), args[3].parse::<f32>()) { ui.window().set_size(slint::LogicalSize::new(w.max(900.0), h.max(600.0))); }
+    }
     let (tx_thumb, rx_thumb) = mpsc::channel::<(String, String)>();
     let (tx_frame, rx_frame) = mpsc::channel::<(String, String, f64)>();
     {
@@ -342,6 +388,7 @@ pub fn run_ui(args: Vec<String>) {
         let ctx = ctx.clone();
         timer.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
             let Some(ui) = weak.upgrade() else { return };
+            ui.set_maxed(ui.window().is_maximized());
             let mut c = ctx.borrow_mut();
             let mut dirty = false;
             while let Ok((st, rec, upd, aud)) = rx_s.try_recv() {
@@ -442,6 +489,7 @@ pub fn run_ui(args: Vec<String>) {
                     match parse_len(&v) { Some(n) if (10..=3600).contains(&n) => return save_setting(&api, &st, "replaySeconds", json!(n)), _ => return }
                 }
                 "hotkeys" => {
+                    let v = HOTKEYS.iter().find(|h| h.1 == v).map(|h| h.0.to_string()).unwrap_or(v);
                     if v == "custom" {
                         let hl = &st["hotkeyLabels"];
                         let cur = json!([hl["overlay"], hl["record"], hl["save"], hl["shot"], hl["replay"]]);
@@ -495,7 +543,7 @@ pub fn run_ui(args: Vec<String>) {
             if s_of(&it["kind"]) == "image" { post(&c.api, "/api/open", json!({"path": path})); return; }
             let url = format!("http://{}/clip?path={}&t={}", c.api.addr, enc(&path), c.api.token);
             c.ed = Some(Ed { path: path.clone(), url, dur: 0.0, start: 0.0, end: 0.0, pos: 0.0, precise: true, busy: false });
-            ui.set_ed_name(ss(&s_of(&it["name"]))); ui.set_ed_msg(ss("")); ui.set_ed_has_frame(false); ui.set_ed_visible(true);
+            ui.set_ed_name(ss(&s_of(&it["name"]))); ui.set_ed_folder(ss(&s_of(&it["folder"]))); ui.set_ed_msg(ss("")); ui.set_ed_has_frame(false); ui.set_ed_visible(true);
             ed_sync(&ui, c.ed.as_ref().unwrap());
             ui.invoke_grab_keys();
             ed_frame(&c);
@@ -588,6 +636,27 @@ pub fn run_ui(args: Vec<String>) {
                 let r = api.json("POST", "/api/trim", Some(&body.to_string()));
                 let _ = w2.upgrade_in_event_loop(move |ui| { DONE.with(|d| d.borrow_mut().push(r)); let _ = ui; });
             });
+        });
+    }
+
+    // ---- window frame (we draw our own title buttons)
+    {
+        let weak = ui.as_weak();
+        ui.on_win_act(move |a| {
+            use slint::winit_030::{winit, WinitWindowAccessor};
+            use winit::window::ResizeDirection as R;
+            let Some(ui) = weak.upgrade() else { return };
+            match a.as_str() {
+                "min" => ui.window().set_minimized(true),
+                "max" => { let m = ui.window().is_maximized(); ui.window().set_maximized(!m); ui.set_maxed(!m); }
+                "close" => { let _ = ui.hide(); let _ = slint::quit_event_loop(); }
+                "drag" => { ui.window().with_winit_window(|w| { let _ = w.drag_window(); }); }
+                d if d.starts_with("resize-") => {
+                    let r = match &d[7..] { "n" => R::North, "s" => R::South, "e" => R::East, "w" => R::West, "ne" => R::NorthEast, "nw" => R::NorthWest, "se" => R::SouthEast, _ => R::SouthWest };
+                    ui.window().with_winit_window(|w| { let _ = w.drag_resize_window(r); });
+                }
+                _ => {}
+            }
         });
     }
 
