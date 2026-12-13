@@ -1376,7 +1376,8 @@ impl App {
     }
 
     pub fn stop_replay(&self) -> Result<(), String> {
-        if let Some(n) = self.m.lock().unwrap().native.take() {
+        let nat = self.m.lock().unwrap().native.take();
+        if let Some(n) = nat {
             n.stop();
             self.notify("info", "Instant Replay is off");
             return Ok(());

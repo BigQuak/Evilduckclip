@@ -155,6 +155,8 @@ struct Enc {
     out_size: u32,
     events: Option<IMFMediaEventGenerator>,
     need_input: i32,
+    last_pts: i64,
+    bumped: u64,
 }
 
 unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, String> {
@@ -199,7 +201,7 @@ unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bi
     let info = t.GetOutputStreamInfo(0).map_err(hr)?;
     let provides = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
     let events = if asynch { t.cast::<IMFMediaEventGenerator>().ok() } else { None };
-    Ok(Enc { t, asynch, hardware, provides, out_size: info.cbSize.max(1 << 20), events, need_input: 0 })
+    Ok(Enc { t, asynch, hardware, provides, out_size: info.cbSize.max(1 << 20), events, need_input: 0, last_pts: i64::MIN / 2, bumped: 0 })
 }
 
 unsafe fn make_sample(data: &[u8], pts_100ns: i64, dur_100ns: i64) -> Result<IMFSample, String> {
@@ -218,6 +220,7 @@ unsafe fn make_sample(data: &[u8], pts_100ns: i64, dur_100ns: i64) -> Result<IMF
 
 /// Pulls every finished packet out of the encoder.
 unsafe fn drain(e: &mut Enc, ring: &Mutex<Ring>) -> Result<(), String> {
+    let ring = &*ring;
     loop {
         let mut out = [MFT_OUTPUT_DATA_BUFFER::default()];
         if !e.provides {
@@ -239,7 +242,13 @@ unsafe fn drain(e: &mut Enc, ring: &Mutex<Ring>) -> Result<(), String> {
                 b.Lock(&mut p, None, Some(&mut len)).map_err(hr)?;
                 let data = std::slice::from_raw_parts(p, len as usize).to_vec();
                 b.Unlock().map_err(hr)?;
-                let pts = s.GetSampleTime().unwrap_or(0) / 10;
+                let mut pts = s.GetSampleTime().unwrap_or(0) / 10;
+                // some encoders hand back repeated or non-increasing times; the MP4 needs strictly increasing ones
+                if pts <= e.last_pts {
+                    pts = e.last_pts + 1000;
+                    e.bumped += 1;
+                }
+                e.last_pts = pts;
                 let key = s.GetUINT32(&MFSampleExtension_CleanPoint).map(|v| v == 1).unwrap_or(false)
                     || super::mp4::nals(&data).iter().any(|n| !n.is_empty() && n[0] & 0x1f == 5);
                 ring.lock().unwrap().push(Packet { data, pts_us: pts, key });
