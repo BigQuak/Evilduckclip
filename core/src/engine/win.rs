@@ -314,15 +314,12 @@ unsafe fn run(
     let step = Duration::from_micros(1_000_000 / s.fps.max(1) as u64);
     let start = Instant::now();
     let mut n: u64 = 0;
+    let mut next = start;
     let mut result = Ok(());
     while !stop.load(Ordering::SeqCst) {
-        let due = start + step * n as u32;
+        // never burst: if a frame took too long the next one is simply due now, and the schedule restarts from there
         let now = Instant::now();
-        if due > now {
-            std::thread::sleep(due - now);
-        } else if now - due > step * 4 {
-            n = ((now - start).as_micros() / step.as_micros()) as u64; // fell behind: skip ahead instead of bursting
-        }
+        if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
         n += 1;
         if BitBlt(mem, 0, 0, w as i32, h as i32, screen, rect.left, rect.top, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0)).is_err() {
             continue;
