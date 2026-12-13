@@ -203,6 +203,8 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_cursor(st["cursor"].as_bool().unwrap_or(true));
     ui.set_show_light(s["wayland"].as_bool().unwrap_or(false) || s["windows"].as_bool().unwrap_or(false));
     ui.set_light(st["lightCapture"].as_bool().unwrap_or(false));
+    ui.set_show_native(s["windows"].as_bool().unwrap_or(false));
+    ui.set_native(st["nativeEngine"].as_bool().unwrap_or(false));
     ui.set_indicator(!st["noIndicator"].as_bool().unwrap_or(false));
     ui.set_startup(st["runAtStartup"].as_bool().unwrap_or(false));
     ui.set_auto_replay(st["replayAuto"].as_bool().unwrap_or(true));
@@ -491,7 +493,7 @@ pub fn run_ui(args: Vec<String>) {
             let v = val.to_string();
             let nv: Value = match key.as_str() {
                 "fps" | "bitrate" | "replaySeconds" => json!(v.parse::<i64>().unwrap_or(60)),
-                "lightCapture" | "cursor" | "runAtStartup" | "replayAuto" | "sounds" | "appFolders" => json!(v == "1"),
+                "lightCapture" | "nativeEngine" | "cursor" | "runAtStartup" | "replayAuto" | "sounds" | "appFolders" => json!(v == "1"),
                 "indicator" => { save_setting(&api, &st, "noIndicator", json!(v != "1")); return; }
                 "monitor" => {
                     let names = st["monitorNames"].as_array().cloned().unwrap_or_default();

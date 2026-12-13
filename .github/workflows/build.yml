@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [main, native-ui]
+    branches: [main, native-ui, no-ffmpeg]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:

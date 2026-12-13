@@ -1,0 +1,360 @@
+//! Windows backend of the ffmpeg-free engine: screen capture -> Media Foundation H.264 encoder (hardware MFT when the
+//! GPU driver offers one, Microsoft's software encoder otherwise) -> encoded packets into the RAM ring.
+//! v1 grabs frames with GDI (no cursor) and converts to NV12 on the CPU; the GPU path (Desktop Duplication + video
+//! processor) replaces both later without touching anything above this file.
+use super::ring::Ring;
+use super::{Codec, Packet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{Interface, GUID};
+use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+
+pub struct Settings {
+    pub monitor: usize,
+    pub fps: u32,
+    pub bitrate_bps: u32,
+    pub seconds: f64,
+}
+
+pub struct Engine {
+    stop: Arc<AtomicBool>,
+    ring: Arc<Mutex<Ring>>,
+    pub w: u32,
+    pub h: u32,
+    pub info: Arc<Mutex<String>>,
+    pub error: Arc<Mutex<String>>,
+    pub frames: Arc<AtomicI64>,
+}
+
+impl Engine {
+    pub fn start(s: Settings) -> Result<Engine, String> {
+        let rect = monitor_rect(s.monitor).ok_or("no display found")?;
+        let w = ((rect.right - rect.left) as u32) & !1;
+        let h = ((rect.bottom - rect.top) as u32) & !1;
+        let e = Engine {
+            stop: Arc::new(AtomicBool::new(false)),
+            ring: Arc::new(Mutex::new(Ring::new(s.seconds))),
+            w,
+            h,
+            info: Arc::new(Mutex::new(String::new())),
+            error: Arc::new(Mutex::new(String::new())),
+            frames: Arc::new(AtomicI64::new(0)),
+        };
+        let (stop, ring, info, err, frames) = (e.stop.clone(), e.ring.clone(), e.info.clone(), e.error.clone(), e.frames.clone());
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::Builder::new()
+            .name("native-capture".into())
+            .spawn(move || {
+                let r = unsafe { run(s, rect, w, h, stop, ring, info, frames, &tx) };
+                if let Err(m) = r {
+                    *err.lock().unwrap() = m.clone();
+                    let _ = tx.send(Err(m));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(Ok(())) => Ok(e),
+            Ok(Err(m)) => Err(m),
+            Err(_) => {
+                e.stop.store(true, Ordering::SeqCst);
+                Err("the encoder did not start in time".into())
+            }
+        }
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+    pub fn running(&self) -> bool {
+        !self.stop.load(Ordering::SeqCst) && self.error.lock().unwrap().is_empty()
+    }
+    pub fn buffered_secs(&self) -> f64 {
+        self.ring.lock().unwrap().span_secs()
+    }
+    pub fn snapshot(&self, secs: f64) -> Vec<Packet> {
+        self.ring.lock().unwrap().snapshot(secs)
+    }
+    pub fn codec(&self) -> Codec {
+        Codec::H264
+    }
+}
+
+unsafe extern "system" fn mon_cb(_m: HMONITOR, _dc: HDC, r: *mut RECT, lp: LPARAM) -> BOOL {
+    let v = &mut *(lp.0 as *mut Vec<RECT>);
+    v.push(*r);
+    BOOL(1)
+}
+
+fn monitor_rect(idx: usize) -> Option<RECT> {
+    let mut v: Vec<RECT> = vec![];
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(&mut v as *mut Vec<RECT> as isize));
+    }
+    // same order the rest of the app uses: primary (at 0,0) first
+    v.sort_by_key(|r| (r.left != 0 || r.top != 0, r.left, r.top));
+    v.get(idx).or_else(|| v.first()).copied()
+}
+
+fn bgra_to_nv12(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
+    let (y_plane, uv) = dst.split_at_mut(w * h);
+    for y in 0..h {
+        let row = &src[y * w * 4..(y + 1) * w * 4];
+        let out = &mut y_plane[y * w..(y + 1) * w];
+        for x in 0..w {
+            let (b, g, r) = (row[x * 4] as i32, row[x * 4 + 1] as i32, row[x * 4 + 2] as i32);
+            out[x] = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16) as u8; // BT.709 limited
+        }
+    }
+    for y in (0..h).step_by(2) {
+        for x in (0..w).step_by(2) {
+            let (mut rs, mut gs, mut bs) = (0, 0, 0);
+            for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let p = ((y + dy) * w + x + dx) * 4;
+                bs += src[p] as i32;
+                gs += src[p + 1] as i32;
+                rs += src[p + 2] as i32;
+            }
+            let (r, g, b) = (rs >> 2, gs >> 2, bs >> 2);
+            let u = ((-26 * r - 86 * g + 112 * b + 128) >> 8) + 128;
+            let v = ((112 * r - 102 * g - 10 * b + 128) >> 8) + 128;
+            let o = (y / 2) * w + x;
+            uv[o] = u.clamp(0, 255) as u8;
+            uv[o + 1] = v.clamp(0, 255) as u8;
+        }
+    }
+}
+
+fn hr(e: windows::core::Error) -> String {
+    format!("{} (0x{:08X})", e.message(), e.code().0 as u32)
+}
+
+unsafe fn media_type(subtype: GUID, w: u32, h: u32, fps: u32, bitrate: Option<u32>) -> Result<IMFMediaType, String> {
+    let mt = MFCreateMediaType().map_err(hr)?;
+    mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(hr)?;
+    mt.SetGUID(&MF_MT_SUBTYPE, &subtype).map_err(hr)?;
+    mt.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64).map_err(hr)?;
+    mt.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1).map_err(hr)?;
+    mt.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1).map_err(hr)?;
+    mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).map_err(hr)?;
+    if let Some(b) = bitrate {
+        mt.SetUINT32(&MF_MT_AVG_BITRATE, b).map_err(hr)?;
+        mt.SetUINT32(&MF_MT_MPEG2_PROFILE, 100).map_err(hr)?; // High
+        mt.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, fps).map_err(hr)?; // one keyframe per second
+    }
+    Ok(mt)
+}
+
+struct Enc {
+    t: IMFTransform,
+    asynch: bool,
+    hardware: bool,
+    provides: bool,
+    out_size: u32,
+    events: Option<IMFMediaEventGenerator>,
+    need_input: i32,
+}
+
+unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, String> {
+    let mut last = String::from("no H.264 encoder found");
+    let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
+    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+    for (hardware, flags) in [
+        (true, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER),
+        (false, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER),
+    ] {
+        let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut n = 0u32;
+        if MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, Some(&input), Some(&output), &mut arr, &mut n).is_err() || arr.is_null() {
+            continue;
+        }
+        let acts: Vec<Option<IMFActivate>> = (0..n as usize).map(|i| (*arr.add(i)).clone()).collect();
+        CoTaskMemFree(Some(arr as *const _));
+        for a in acts.into_iter().flatten() {
+            match try_open(&a, hardware, w, h, fps, bitrate) {
+                Ok(e) => return Ok(e),
+                Err(m) => last = m,
+            }
+        }
+    }
+    Err(last)
+}
+
+unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, String> {
+    let t: IMFTransform = a.ActivateObject().map_err(hr)?;
+    let attrs = t.GetAttributes().map_err(hr)?;
+    let asynch = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 1;
+    if asynch {
+        attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(hr)?;
+    }
+    let out_t = media_type(MFVideoFormat_H264, w, h, fps, Some(bitrate))?;
+    t.SetOutputType(0, &out_t, 0).map_err(hr)?;
+    let in_t = media_type(MFVideoFormat_NV12, w, h, fps, None)?;
+    t.SetInputType(0, &in_t, 0).map_err(hr)?;
+    let _ = t.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+    t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(hr)?;
+    t.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(hr)?;
+    let info = t.GetOutputStreamInfo(0).map_err(hr)?;
+    let provides = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+    let events = if asynch { t.cast::<IMFMediaEventGenerator>().ok() } else { None };
+    Ok(Enc { t, asynch, hardware, provides, out_size: info.cbSize.max(1 << 20), events, need_input: 0 })
+}
+
+unsafe fn make_sample(data: &[u8], pts_100ns: i64, dur_100ns: i64) -> Result<IMFSample, String> {
+    let buf = MFCreateMemoryBuffer(data.len() as u32).map_err(hr)?;
+    let mut p: *mut u8 = std::ptr::null_mut();
+    buf.Lock(&mut p, None, None).map_err(hr)?;
+    std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+    buf.Unlock().map_err(hr)?;
+    buf.SetCurrentLength(data.len() as u32).map_err(hr)?;
+    let s = MFCreateSample().map_err(hr)?;
+    s.AddBuffer(&buf).map_err(hr)?;
+    s.SetSampleTime(pts_100ns).map_err(hr)?;
+    s.SetSampleDuration(dur_100ns).map_err(hr)?;
+    Ok(s)
+}
+
+/// Pulls every finished packet out of the encoder.
+unsafe fn drain(e: &mut Enc, ring: &Mutex<Ring>) -> Result<(), String> {
+    loop {
+        let mut out = [MFT_OUTPUT_DATA_BUFFER::default()];
+        if !e.provides {
+            let buf = MFCreateMemoryBuffer(e.out_size).map_err(hr)?;
+            let s = MFCreateSample().map_err(hr)?;
+            s.AddBuffer(&buf).map_err(hr)?;
+            out[0].pSample = std::mem::ManuallyDrop::new(Some(s));
+        }
+        let mut status = 0u32;
+        let r = e.t.ProcessOutput(0, &mut out, &mut status);
+        let sample = std::mem::ManuallyDrop::take(&mut out[0].pSample);
+        let _events = std::mem::ManuallyDrop::take(&mut out[0].pEvents);
+        match r {
+            Ok(()) => {
+                let Some(s) = sample else { return Ok(()) };
+                let b = s.ConvertToContiguousBuffer().map_err(hr)?;
+                let mut p: *mut u8 = std::ptr::null_mut();
+                let mut len = 0u32;
+                b.Lock(&mut p, None, Some(&mut len)).map_err(hr)?;
+                let data = std::slice::from_raw_parts(p, len as usize).to_vec();
+                b.Unlock().map_err(hr)?;
+                let pts = s.GetSampleTime().unwrap_or(0) / 10;
+                let key = s.GetUINT32(&MFSampleExtension_CleanPoint).map(|v| v == 1).unwrap_or(false)
+                    || super::mp4::nals(&data).iter().any(|n| !n.is_empty() && n[0] & 0x1f == 5);
+                ring.lock().unwrap().push(Packet { data, pts_us: pts, key });
+            }
+            Err(er) if er.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
+            Err(er) => return Err(hr(er)),
+        }
+    }
+}
+
+unsafe fn pump_events(e: &mut Enc, ring: &Mutex<Ring>) -> Result<(), String> {
+    let Some(g) = e.events.clone() else { return Ok(()) };
+    loop {
+        match g.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+            Ok(ev) => {
+                let ty = ev.GetType().map_err(hr)?;
+                if ty == METransformNeedInput.0 as u32 {
+                    e.need_input += 1;
+                } else if ty == METransformHaveOutput.0 as u32 {
+                    drain(e, ring)?;
+                }
+            }
+            Err(er) if er.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(()),
+            Err(er) => return Err(hr(er)),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn run(
+    s: Settings,
+    rect: RECT,
+    w: u32,
+    h: u32,
+    stop: Arc<AtomicBool>,
+    ring: Arc<Mutex<Ring>>,
+    info: Arc<Mutex<String>>,
+    frames: Arc<AtomicI64>,
+    ready: &std::sync::mpsc::Sender<Result<(), String>>,
+) -> Result<(), String> {
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(hr)?;
+    let mut enc = open_encoder(w, h, s.fps, s.bitrate_bps)?;
+    *info.lock().unwrap() = format!("{} H.264 encoder", if enc.hardware { "hardware" } else { "software" });
+
+    // GDI capture surface
+    let screen = GetDC(None);
+    let mem = CreateCompatibleDC(screen);
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = w as i32;
+    bmi.bmiHeader.biHeight = -(h as i32);
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = 0; // BI_RGB
+    let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+    let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(hr)?;
+    let old = SelectObject(mem, bmp);
+    let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
+    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+    let _ = ready.send(Ok(()));
+
+    let step = Duration::from_micros(1_000_000 / s.fps.max(1) as u64);
+    let start = Instant::now();
+    let mut n: u64 = 0;
+    let mut result = Ok(());
+    while !stop.load(Ordering::SeqCst) {
+        let due = start + step * n as u32;
+        let now = Instant::now();
+        if due > now {
+            std::thread::sleep(due - now);
+        } else if now - due > step * 4 {
+            n = ((now - start).as_micros() / step.as_micros()) as u64; // fell behind: skip ahead instead of bursting
+        }
+        n += 1;
+        if BitBlt(mem, 0, 0, w as i32, h as i32, screen, rect.left, rect.top, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0)).is_err() {
+            continue;
+        }
+        let pts = start.elapsed().as_micros() as i64 * 10;
+        if enc.asynch {
+            if let Err(e) = pump_events(&mut enc, &ring) {
+                result = Err(e);
+                break;
+            }
+            if enc.need_input <= 0 {
+                continue; // the encoder is busy: drop this frame
+            }
+        }
+        bgra_to_nv12(src, w as usize, h as usize, &mut nv12);
+        let sample = match make_sample(&nv12, pts, step.as_micros() as i64 * 10) {
+            Ok(s) => s,
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        };
+        if let Err(e) = enc.t.ProcessInput(0, &sample, 0) {
+            result = Err(hr(e));
+            break;
+        }
+        enc.need_input -= 1;
+        frames.fetch_add(1, Ordering::Relaxed);
+        if !enc.asynch {
+            if let Err(e) = drain(&mut enc, &ring) {
+                result = Err(e);
+                break;
+            }
+        }
+    }
+    let _ = enc.t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+    let _ = enc.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+    SelectObject(mem, old);
+    let _ = DeleteObject(bmp);
+    let _ = DeleteDC(mem);
+    ReleaseDC(None, screen);
+    let _ = MFShutdown();
+    result
+}

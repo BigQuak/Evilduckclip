@@ -150,6 +150,7 @@ pub fn state() -> Value {
         let mut avail: Vec<String> = g.probe_cache.iter().filter(|(_, v)| **v).map(|(k, _)| k.clone()).collect();
         avail.sort();
         let (rr, rs, rw) = match &g.replay {
+            None if g.native.is_some() => (true, g.settings.replay_seconds, g.native_buffered().min(g.settings.replay_seconds)),
             Some(_) => (true, g.settings.replay_seconds, a.buffered_seconds(g.settings.replay_seconds)),
             None => (g.replay_pending(), g.settings.replay_seconds, if g.replay_pending() { a.buffered_seconds(g.settings.replay_seconds) } else { 0 }), // a quiet restart is not shown as "off"
         };

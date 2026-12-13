@@ -645,6 +645,8 @@ export component App inherits Window {
     in property <string> audio-cur;
     in property <bool> cursor;
     in property <bool> show-light;
+    in property <bool> show-native;
+    in property <bool> native;
     in property <bool> light;
     in property <bool> indicator;
     in property <bool> startup;
@@ -1189,6 +1191,7 @@ export component App inherits Window {
                                 title: "General";
                                 last: true;
                                 if root.show-light: TRow { label: "Efficient capture (experimental)"; hint: "Uses less CPU (Wayland, or NVIDIA on Windows). If colours look wrong, switch it off. Takes effect when Instant Replay restarts"; on: root.light; toggled => { root.setting("lightCapture", root.light ? "0" : "1"); } }
+                                if root.show-native: TRow { label: "Built-in engine (experimental)"; hint: "No ffmpeg: capture, encode and the replay buffer all run inside EvilDuckClip, in RAM. For now: video only (no sound, no mouse cursor). Takes effect when Instant Replay restarts"; on: root.native; toggled => { root.setting("nativeEngine", root.native ? "0" : "1"); } }
                                 TRow { label: "Show mouse cursor"; on: root.cursor; toggled => { root.setting("cursor", root.cursor ? "0" : "1"); } }
                                 TRow { label: "On-screen message"; hint: "Shows \"Saved ...\" in the top right corner when you save a clip"; on: root.indicator; toggled => { root.setting("indicator", root.indicator ? "0" : "1"); } }
                                 TRow { label: "Start with my computer"; hint: "Opens in the tray when you log in"; on: root.startup; toggled => { root.setting("runAtStartup", root.startup ? "0" : "1"); } }
