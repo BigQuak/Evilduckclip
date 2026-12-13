@@ -131,7 +131,7 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
     let mut deltas = Vec::with_capacity(pk.len());
     for i in 0..pk.len() {
         let d = if i + 1 < pk.len() { pts90(&pk[i + 1]) - pts90(&pk[i]) } else if i > 0 { pts90(&pk[i]) - pts90(&pk[i - 1]) } else { 1500 };
-        deltas.push(d.max(1) as u32);
+        deltas.push(d.max(900) as u32); // >= 10 ms: capture bursts must not give equal dts
     }
     let dur: u64 = deltas.iter().map(|&d| d as u64).sum();
 
