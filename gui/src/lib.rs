@@ -639,6 +639,23 @@ pub fn run_ui(args: Vec<String>) {
         let ctx2 = ctx.clone(); let weak = ui.as_weak();
         ui.on_ed_mode(move |p| { let Some(ui) = weak.upgrade() else { return }; let mut c = ctx2.borrow_mut(); if let Some(e) = c.ed.as_mut() { e.precise = p; ed_sync(&ui, e); } });
         let ctx2 = ctx.clone();
+        { let ctx2 = ctx.clone(); let weak = ui.as_weak();
+          ui.on_ed_play(move || { let Some(ui) = weak.upgrade() else { return }; let _ = &ctx2; ui.set_ed_playing(!ui.get_ed_playing()); }); }
+        { let ctx2 = ctx.clone(); let weak = ui.as_weak();
+          let tm = slint::Timer::default();
+          tm.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_ed_playing() { return; }
+            let mut c = ctx2.borrow_mut();
+            let mut stop = true;
+            if let Some(e) = c.ed.as_mut() {
+                if e.pos + 0.25 < e.end { e.pos += 0.25; stop = false; } else { e.pos = e.start; }
+                ed_sync(&ui, e);
+            }
+            ed_frame(&c);
+            if stop { ui.set_ed_playing(false); }
+          });
+          std::mem::forget(tm); }
         ui.on_ed_open(move || { let c = ctx2.borrow(); if let Some(e) = &c.ed { post(&c.api, "/api/open", json!({"path": e.path})); } });
         let ctx2 = ctx.clone(); let weak = ui.as_weak();
         ui.on_ed_save(move |replace| {
