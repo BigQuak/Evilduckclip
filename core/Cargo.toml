@@ -1,6 +1,6 @@
 [package]
 name = "evilduckclip"
-version = "4.11.2"
+version = "5.0.0"
 edition = "2021"
 
 [dependencies]
