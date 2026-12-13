@@ -127,11 +127,23 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
     }
     let ts: u32 = 90000;
     let t0 = pk[0].pts_us;
-    let pts90 = |p: &Packet| ((p.pts_us - t0) as i128 * ts as i128 / 1_000_000) as u64;
+    let raw90: Vec<u64> = pk.iter().map(|p| ((p.pts_us - t0) as i128 * ts as i128 / 1_000_000) as u64).collect();
+    // jittery capture times make players and ffmpeg disagree about the frame rate, so snap every frame to a regular grid
+    // (the typical frame spacing) and never let two frames share a slot
+    let mut gaps: Vec<u64> = raw90.windows(2).map(|w| w[1].saturating_sub(w[0])).filter(|&g| g > 0).collect();
+    gaps.sort_unstable();
+    let grid = gaps.get(gaps.len() / 2).copied().unwrap_or(1500).clamp(300, 9000);
+    let mut slots: Vec<u64> = Vec::with_capacity(raw90.len());
+    for (i, &t) in raw90.iter().enumerate() {
+        let mut k = (t + grid / 2) / grid;
+        if i > 0 && k <= slots[i - 1] { k = slots[i - 1] + 1; }
+        slots.push(k);
+    }
+    let pts90 = |i: usize| slots[i] * grid;
     let mut deltas = Vec::with_capacity(pk.len());
     for i in 0..pk.len() {
-        let d = if i + 1 < pk.len() { pts90(&pk[i + 1]) - pts90(&pk[i]) } else if i > 0 { pts90(&pk[i]) - pts90(&pk[i - 1]) } else { 1500 };
-        deltas.push(d.max(900) as u32); // >= 10 ms: capture bursts must not give equal dts
+        let d = if i + 1 < pk.len() { pts90(i + 1) - pts90(i) } else { grid };
+        deltas.push(d.max(1) as u32);
     }
     let dur: u64 = deltas.iter().map(|&d| d as u64).sum();
 
