@@ -130,3 +130,26 @@ jobs:
           body: Automatic build of the latest code. EvilDuckClip-windows.exe is the Windows app and EvilDuckClip-x86_64.AppImage is the Linux app (make it executable, then run it).
           files: pub/*
           make_latest: true
+
+  testbuild:
+    needs: [windows, linux, wintest]
+    if: github.ref == 'refs/heads/no-ffmpeg'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+      - name: Name the files
+        run: |
+          mkdir pub
+          cp out/EvilDuckClip-windows/evilduckclip.exe pub/EvilDuckClip-windows-TEST.exe
+          cp out/EvilDuckClip-linux/EvilDuckClip-x86_64.AppImage pub/EvilDuckClip-x86_64-TEST.AppImage
+      - name: Publish a test pre-release (never offered by the in-app updater)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test-engine-${{ github.run_number }}
+          name: Test build ${{ github.run_number }} (built-in engine)
+          prerelease: true
+          make_latest: false
+          body: Test build with the experimental built-in engine (no ffmpeg). Turn it on in Settings, Built-in engine. Not offered by the in-app updater. Windows only for the new engine.
+          files: pub/*
