@@ -57,6 +57,9 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("--mux-annexb") {
         std::process::exit(engine::mp4::dev_main(&args[1..]));
     }
+    if args.first().map(|s| s.as_str()) == Some("--mp4") {
+        std::process::exit(engine::mp4r::dev_main(&args[1..]));
+    }
     if args.first().map(|s| s.as_str()) == Some("--pwcap") {
         way::pwcap_main(&args[1..]);
     }

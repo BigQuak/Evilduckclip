@@ -3,6 +3,7 @@
 //! feed `Packet`s into a `Ring`; saving a clip is `Ring::snapshot` + `mp4::write`, no re-encode and no child process.
 #![allow(dead_code)]
 pub mod mp4;
+pub mod mp4r;
 pub mod ring;
 #[cfg(windows)]
 pub mod audio_win;

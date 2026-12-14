@@ -1797,6 +1797,14 @@ impl App {
     }
 
     pub fn clip_duration(&self, full: &Path) -> Result<f64, String> {
+        // our own MP4 reader first: instant, and needs no ffmpeg
+        if full.extension().map_or(false, |e| e.to_string_lossy().eq_ignore_ascii_case("mp4")) {
+            if let Ok(m) = crate::engine::mp4r::open(full) {
+                if m.secs() > 0.0 {
+                    return Ok(m.secs());
+                }
+            }
+        }
         if self.ffmpeg().is_empty() {
             return Err("ffmpeg is not installed".into());
         }
@@ -1813,6 +1821,20 @@ impl App {
         let (start, end) = clip::validate_trim(req.start, req.end, dur)?;
         let _g = self.trim_mu.lock().unwrap();
         let s = self.m.lock().unwrap().settings.clone();
+        if !req.precise {
+            // lossless cut with our own MP4 code (no ffmpeg); falls through to ffmpeg for files it cannot read
+            let full_s = full.to_string_lossy().to_string();
+            let final_s = if req.replace { full_s.clone() } else { clip::trim_name(&full_s, &|p| Path::new(p).is_file()) };
+            let tmp = format!("{}.part.mp4", final_s.trim_end_matches(".mp4"));
+            let _rm = RmFile(tmp.clone());
+            if crate::engine::mp4r::trim(&full, Path::new(&tmp), start, end).is_ok() && fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false) {
+                fs::rename(&tmp, &final_s).map_err(|e| format!("could not save the trimmed clip (is it open in another program?): {}", e))?;
+                let rel = Path::new(&final_s).strip_prefix(&s.output_dir).map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|_| win_base(&final_s).to_string());
+                self.notify("ok", &format!("Trimmed clip saved: {}", rel));
+                return Ok(rel);
+            }
+        }
         let mut venc = vec![];
         if req.precise {
             let mut ts = s.clone();
