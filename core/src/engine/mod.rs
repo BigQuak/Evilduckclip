@@ -30,7 +30,7 @@ pub struct Packet {
 pub mod win {
     use super::{Codec, Packet};
     use std::sync::{Arc, Mutex};
-    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64 }
+    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: bool }
     pub struct Engine { pub w: u32, pub h: u32, pub info: Arc<Mutex<String>>, pub error: Arc<Mutex<String>> }
     impl Engine {
         pub fn start(_s: Settings) -> Result<Engine, String> { Err("the built-in engine is not available on this system yet".into()) }
@@ -39,5 +39,6 @@ pub mod win {
         pub fn buffered_secs(&self) -> f64 { 0.0 }
         pub fn snapshot(&self, _secs: f64) -> Vec<Packet> { vec![] }
         pub fn codec(&self) -> Codec { Codec::H264 }
+        pub fn audio_track(&self) -> Option<crate::engine::mp4::AudioTrack> { None }
     }
 }
