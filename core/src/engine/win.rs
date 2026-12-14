@@ -20,6 +20,8 @@ pub struct Settings {
     pub seconds: f64,
     pub audio: bool,
     pub cursor: bool,
+    /// long recording: every packet is also streamed into this recorder (the RAM ring then only keeps a few seconds)
+    pub record: Option<Arc<Mutex<Option<super::rec::Recorder>>>>,
 }
 
 pub struct Engine {
@@ -31,6 +33,7 @@ pub struct Engine {
     pub error: Arc<Mutex<String>>,
     pub frames: Arc<AtomicI64>,
     pub audio: Option<Arc<super::audio_win::AudioRing>>,
+    done: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -40,16 +43,25 @@ impl Engine {
         let h = ((rect.bottom - rect.top) as u32) & !1;
         let e = Engine {
             stop: Arc::new(AtomicBool::new(false)),
-            ring: Arc::new(Mutex::new(Ring::new(s.seconds))),
+            ring: Arc::new(Mutex::new({
+                let mut r = Ring::new(if s.record.is_some() { 3.0 } else { s.seconds });
+                if let Some(rec) = s.record.clone() { r.sink = Some(Box::new(move |p| { if let Some(x) = rec.lock().unwrap().as_mut() { x.push_video(p); } })); }
+                r
+            })),
             w,
             h,
             info: Arc::new(Mutex::new(String::new())),
             error: Arc::new(Mutex::new(String::new())),
             frames: Arc::new(AtomicI64::new(0)),
             audio: if s.audio { Some(Arc::new(super::audio_win::AudioRing::new(s.seconds))) } else { None },
+            done: Arc::new(AtomicBool::new(false)),
         };
+        if let (Some(a), Some(rec)) = (&e.audio, s.record.clone()) {
+            if let Some(x) = rec.lock().unwrap().as_mut() { x.set_audio(super::audio_win::RATE, 2, vec![0x11, 0x90]); }
+            *a.sink.lock().unwrap() = Some(Box::new(move |pts, d| { if let Some(x) = rec.lock().unwrap().as_mut() { x.push_audio(pts, d); } }));
+        }
         let t0 = Instant::now();
-        let (stop, ring, info, err, frames) = (e.stop.clone(), e.ring.clone(), e.info.clone(), e.error.clone(), e.frames.clone());
+        let (stop, ring, info, err, frames, done) = (e.stop.clone(), e.ring.clone(), e.info.clone(), e.error.clone(), e.frames.clone(), e.done.clone());
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
             .name("native-capture".into())
@@ -59,6 +71,7 @@ impl Engine {
                     *err.lock().unwrap() = m.clone();
                     let _ = tx.send(Err(m));
                 }
+                done.store(true, Ordering::SeqCst);
             })
             .map_err(|e| e.to_string())?;
         if let Some(a) = &e.audio { super::audio_win::start(a.clone(), e.stop.clone(), t0, e.info.clone()); }
@@ -73,6 +86,15 @@ impl Engine {
     }
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+    /// Stops capture and waits (up to 8 s) until the encoder and the audio thread have delivered their last packets.
+    pub fn stop_and_wait(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(8) {
+            if self.done.load(Ordering::SeqCst) && self.audio.as_ref().map(|a| a.done.load(Ordering::SeqCst)).unwrap_or(true) { break; }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
     pub fn running(&self) -> bool {
         !self.stop.load(Ordering::SeqCst) && self.error.lock().unwrap().is_empty()
@@ -400,6 +422,11 @@ unsafe fn run(
     ReleaseDC(None, screen);
     let _ = MFShutdown();
     result
+}
+
+pub fn display_size(monitor: usize) -> Option<(u32, u32)> {
+    let r = monitor_rect(monitor)?;
+    Some((((r.right - r.left) as u32) & !1, ((r.bottom - r.top) as u32) & !1))
 }
 
 /// One screenshot of a monitor as a PNG (GDI grab, optional mouse pointer). No ffmpeg involved.

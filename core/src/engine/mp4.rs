@@ -2,16 +2,16 @@
 use super::{Codec, Packet};
 use std::io::Write;
 
-fn be32(v: u32) -> [u8; 4] { v.to_be_bytes() }
+pub(crate) fn be32(v: u32) -> [u8; 4] { v.to_be_bytes() }
 
-fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+pub(crate) fn bx(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
     let mut o = Vec::with_capacity(body.len() + 8);
     o.extend(be32(body.len() as u32 + 8));
     o.extend(kind);
     o.extend(body);
     o
 }
-fn fullbox(kind: &[u8; 4], ver: u8, flags: u32, body: &[u8]) -> Vec<u8> {
+pub(crate) fn fullbox(kind: &[u8; 4], ver: u8, flags: u32, body: &[u8]) -> Vec<u8> {
     let mut b = vec![ver, (flags >> 16) as u8, (flags >> 8) as u8, flags as u8];
     b.extend(body);
     bx(kind, &b)
@@ -48,9 +48,9 @@ fn nal_type(c: Codec, n: &[u8]) -> u8 {
     }
 }
 
-struct Params { vps: Vec<u8>, sps: Vec<u8>, pps: Vec<u8> }
+pub(crate) struct Params { pub vps: Vec<u8>, pub sps: Vec<u8>, pub pps: Vec<u8> }
 
-fn find_params(c: Codec, pk: &[Packet]) -> Option<Params> {
+pub(crate) fn find_params(c: Codec, pk: &[Packet]) -> Option<Params> {
     let mut p = Params { vps: vec![], sps: vec![], pps: vec![] };
     for k in pk.iter().filter(|p| p.key) {
         for n in nals(&k.data) {
@@ -69,7 +69,7 @@ fn find_params(c: Codec, pk: &[Packet]) -> Option<Params> {
     None
 }
 
-fn avcc(p: &Params) -> Vec<u8> {
+pub(crate) fn avcc(p: &Params) -> Vec<u8> {
     let mut b = vec![1, p.sps[1], p.sps[2], p.sps[3], 0xff, 0xe1];
     b.extend((p.sps.len() as u16).to_be_bytes());
     b.extend(&p.sps);
@@ -79,7 +79,7 @@ fn avcc(p: &Params) -> Vec<u8> {
     bx(b"avcC", &b)
 }
 
-fn hvcc(p: &Params) -> Vec<u8> {
+pub(crate) fn hvcc(p: &Params) -> Vec<u8> {
     // profile_tier_level starts at SPS byte 3 (after the 2-byte NAL header and sps_vps_id/max_sub_layers byte)
     let s = &p.sps;
     let ptl = if s.len() >= 15 { &s[3..15] } else { &[0u8; 12][..] };
@@ -106,6 +106,22 @@ fn hvcc(p: &Params) -> Vec<u8> {
 }
 
 /// Writes the packets (must start with a keyframe) as an MP4 file.
+/// Snaps capture times (microseconds from the first frame) to a regular whole-fps grid: returns (timescale, slot per
+/// frame) where one slot is 1000 ticks. Jittery times make players and ffmpeg disagree about the frame rate.
+pub fn grid(raw: &[i64]) -> (u32, Vec<u64>) {
+    let mut gaps: Vec<i64> = raw.windows(2).map(|w| w[1] - w[0]).filter(|&g| g > 0).collect();
+    gaps.sort_unstable();
+    let med = gaps.get(gaps.len() / 2).copied().unwrap_or(33_333).max(1) as f64;
+    let fps_i = (1e6 / med).round().clamp(5.0, 240.0) as i64;
+    let mut slots: Vec<u64> = Vec::with_capacity(raw.len());
+    for (i, &t) in raw.iter().enumerate() {
+        let mut k = ((t as f64 * fps_i as f64 / 1e6).round()).max(0.0) as u64;
+        if i > 0 && k <= slots[i - 1] { k = slots[i - 1] + 1; }
+        slots.push(k);
+    }
+    ((fps_i * 1000) as u32, slots)
+}
+
 pub struct AudioTrack {
     pub rate: u32,
     pub channels: u16,
@@ -117,7 +133,7 @@ pub struct AudioTrack {
 
 fn desc_len(n: usize) -> Vec<u8> { vec![0x80 | ((n >> 21) & 0x7f) as u8, 0x80 | ((n >> 14) & 0x7f) as u8, 0x80 | ((n >> 7) & 0x7f) as u8, (n & 0x7f) as u8] }
 
-fn esds(a: &AudioTrack, max_frame: usize) -> Vec<u8> {
+pub(crate) fn esds(a: &AudioTrack, max_frame: usize) -> Vec<u8> {
     let mut dsi = vec![0x05]; dsi.extend(desc_len(a.asc.len())); dsi.extend(&a.asc);
     let mut dec = vec![0x40, 0x15, 0, 0, 0]; // AAC, audio stream, buffer size
     dec.extend(be32(max_frame as u32 * 8)); // max bitrate (rough)
@@ -154,20 +170,7 @@ pub fn write_av(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Pack
         samples.push(s);
     }
     let t0 = pk[0].pts_us;
-    // jittery capture times make players and ffmpeg disagree about the frame rate, so snap every frame to a regular grid
-    // of a whole number of frames per second (the typical spacing) and never let two frames share a slot
-    let raw: Vec<i64> = pk.iter().map(|p| p.pts_us - t0).collect();
-    let mut gaps: Vec<i64> = raw.windows(2).map(|w| w[1] - w[0]).filter(|&g| g > 0).collect();
-    gaps.sort_unstable();
-    let med = gaps.get(gaps.len() / 2).copied().unwrap_or(33_333).max(1) as f64;
-    let fps_i = (1e6 / med).round().clamp(5.0, 240.0) as i64;
-    let ts: u32 = (fps_i * 1000) as u32; // one frame slot = 1000 ticks
-    let mut slots: Vec<u64> = Vec::with_capacity(raw.len());
-    for (i, &t) in raw.iter().enumerate() {
-        let mut k = ((t as f64 * fps_i as f64 / 1e6).round()).max(0.0) as u64;
-        if i > 0 && k <= slots[i - 1] { k = slots[i - 1] + 1; }
-        slots.push(k);
-    }
+    let (ts, slots) = grid(&pk.iter().map(|p| p.pts_us - t0).collect::<Vec<_>>());
     let pts90 = |i: usize| slots[i] * 1000;
     let mut deltas = Vec::with_capacity(pk.len());
     for i in 0..pk.len() {
@@ -324,6 +327,14 @@ pub fn dev_main(a: &[String]) -> i32 {
             }
             audio = Some(AudioTrack { rate, channels: ch, asc, frames });
         }
+    }
+    if a.get(8).map(|s| s == "rec").unwrap_or(false) {
+        // exercise the streaming recorder instead of the in-RAM writer
+        let mut r = match super::rec::Recorder::create(std::path::Path::new(&a[1]), codec, w, h) { Ok(r) => r, Err(e) => { eprintln!("{e}"); return 1 } };
+        if let Some(t) = &audio { r.set_audio(t.rate, t.channels, t.asc.clone()); }
+        for p in &snap { r.push_video(p); }
+        if let Some(t) = &audio { for (pts, d) in &t.frames { r.push_audio(*pts, d); } }
+        return match r.finish(std::path::Path::new(&a[1])) { Ok(()) => 0, Err(e) => { eprintln!("{e}"); 1 } };
     }
     match write_av(std::path::Path::new(&a[1]), codec, w, h, &snap, audio.as_ref()) { Ok(()) => 0, Err(e) => { eprintln!("{e}"); 1 } }
 }

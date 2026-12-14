@@ -154,9 +154,10 @@ pub fn state() -> Value {
             Some(_) => (true, g.settings.replay_seconds, a.buffered_seconds(g.settings.replay_seconds)),
             None => (g.replay_pending(), g.settings.replay_seconds, if g.replay_pending() { a.buffered_seconds(g.settings.replay_seconds) } else { 0 }), // a quiet restart is not shown as "off"
         };
-        let (cr, ce) = match &g.record {
-            Some(r) => (true, r.started.elapsed().as_secs() as i64),
-            None => (false, 0),
+        let (cr, ce) = match (&g.record, &g.native_rec) {
+            (Some(r), _) => (true, r.started.elapsed().as_secs() as i64),
+            (None, Some(n)) => (true, n.started.elapsed().as_secs() as i64),
+            _ => (false, 0),
         };
         let v = json!({
             "ffmpeg": !g.ffmpeg.is_empty(), "ffmpegPath": g.ffmpeg, "noDdagrab": !g.ffmpeg.is_empty() && !g.has_dd,

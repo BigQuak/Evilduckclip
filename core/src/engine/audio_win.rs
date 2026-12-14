@@ -17,11 +17,14 @@ const CH: u16 = 2;
 pub struct AudioRing {
     q: Mutex<VecDeque<(i64, Vec<u8>)>>,
     keep_us: i64,
+    pub sink: Mutex<Option<Box<dyn FnMut(i64, &[u8]) + Send>>>,
+    pub done: AtomicBool,
 }
 
 impl AudioRing {
-    pub fn new(secs: f64) -> AudioRing { AudioRing { q: Mutex::new(VecDeque::new()), keep_us: ((secs + 4.0) * 1e6) as i64 } }
+    pub fn new(secs: f64) -> AudioRing { AudioRing { q: Mutex::new(VecDeque::new()), keep_us: ((secs + 4.0) * 1e6) as i64, sink: Mutex::new(None), done: AtomicBool::new(false) } }
     fn push(&self, pts: i64, d: Vec<u8>) {
+        if let Some(f) = self.sink.lock().unwrap().as_mut() { f(pts, &d); }
         let mut q = self.q.lock().unwrap();
         q.push_back((pts, d));
         while q.front().map(|f| pts - f.0 > self.keep_us).unwrap_or(false) { q.pop_front(); }
@@ -42,6 +45,7 @@ pub fn start(ring: Arc<AudioRing>, stop: Arc<AtomicBool>, t0: Instant, status: A
             let mut s = status.lock().unwrap();
             *s = format!("{} (no sound: {})", *s, m);
         }
+        ring.done.store(true, Ordering::SeqCst);
     });
 }
 

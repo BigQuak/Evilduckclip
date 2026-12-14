@@ -482,6 +482,7 @@ pub struct Inner {
     pub settings: Settings,
     pub replay: Option<Arc<Session>>,
     pub native: Option<Arc<crate::engine::win::Engine>>,
+    pub native_rec: Option<NativeRec>,
     pub record: Option<Arc<Session>>,
     pub probe_cache: HashMap<String, bool>,
     pub detecting: bool,
@@ -532,7 +533,7 @@ pub fn init_app() -> &'static App {
     };
     let inner = Inner {
         hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, replay_quiet: false, fg_change: Instant::now(), last_fg: 0, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
-        ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, native: None, record: None,
+        ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, native: None, native_rec: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
         cur_hwnd: 0, cur_path: String::new(), cur_pid: 0, info_cache: HashMap::new(), audio_cache: None, audio_at: Instant::now(),
@@ -616,6 +617,7 @@ impl App {
             seconds: s.replay_seconds as f64,
             audio: !s.audio_device.is_empty(),
             cursor: s.cursor,
+            record: None,
         });
         match e {
             Ok(e) => {
@@ -1192,8 +1194,67 @@ impl App {
         }
     }
 
+    fn start_native_record(&self, s: &Settings) -> Result<(), String> {
+        if self.m.lock().unwrap().native_rec.is_some() {
+            return Err("already recording".into());
+        }
+        let dir = self.out_dir(s)?;
+        let out = dir.join(format!("{}.mp4", local_fmt(SystemTime::now(), "Video_%Y-%m-%d_%H-%M-%S")));
+        let mbps = target_mbps(s);
+        let probe = crate::engine::win::display_size(s.monitor.max(0) as usize).ok_or("no display found")?;
+        let rec = Arc::new(Mutex::new(Some(crate::engine::rec::Recorder::create(&out, crate::engine::Codec::H264, probe.0, probe.1)?)));
+        let e = crate::engine::win::Engine::start(crate::engine::win::Settings {
+            monitor: s.monitor.max(0) as usize,
+            fps: s.fps.clamp(15, 120) as u32,
+            bitrate_bps: (mbps * 1e6) as u32,
+            seconds: 4.0,
+            audio: !s.audio_device.is_empty(),
+            cursor: s.cursor,
+            record: Some(rec.clone()),
+        });
+        match e {
+            Ok(e) => {
+                self.log_line(&format!("native recording started: {}x{} {}", e.w, e.h, e.info.lock().unwrap()));
+                let mut g = self.m.lock().unwrap();
+                g.native_rec = Some(NativeRec { eng: Arc::new(e), rec, started: Instant::now(), out });
+                g.last_err.clear();
+                drop(g);
+                self.notify("rec", "Recording started");
+                Ok(())
+            }
+            Err(m) => {
+                let _ = fs::remove_file(out.with_extension("mp4.part"));
+                self.set_err(&format!("The built-in engine could not start recording: {}", m));
+                Err(m)
+            }
+        }
+    }
+
+    fn stop_native_record(&self) -> Result<(), String> {
+        let nr = self.m.lock().unwrap().native_rec.take().ok_or("not recording")?;
+        nr.eng.stop_and_wait();
+        let eng_err = nr.eng.error.lock().unwrap().clone();
+        let rec = nr.rec.lock().unwrap().take().ok_or("the recording was already closed")?;
+        let res = rec.finish(&nr.out);
+        match res {
+            Ok(()) => {
+                let folder = nr.out.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.notify("ok", &format!("Saved a recording to \"{}\"", folder));
+                Ok(())
+            }
+            Err(e) => {
+                self.notify("err", "Recording failed - see the message in the app");
+                self.set_err(&format!("record: {} {}", e, eng_err));
+                Err(e)
+            }
+        }
+    }
+
     pub fn start_record(&self) -> Result<(), String> {
         let s = self.snapshot()?;
+        if s.native_engine && cfg!(windows) {
+            return self.start_native_record(&s);
+        }
         {
             let mut g = self.m.lock().unwrap();
             self.reap_locked(&mut g);
@@ -1230,6 +1291,9 @@ impl App {
     }
 
     pub fn stop_record(&self) -> Result<(), String> {
+        if self.m.lock().unwrap().native_rec.is_some() {
+            return self.stop_native_record();
+        }
         let s = {
             let g = self.m.lock().unwrap();
             let Some(s) = g.record.clone() else { return Err("not recording".into()) };
@@ -1938,7 +2002,7 @@ impl App {
             let hiding = g.hiding;
             g.hiding = false;
             g.ui = false;
-            (hiding, g.ui_started.elapsed(), g.replay.is_none() && g.native.is_none() && g.record.is_none())
+            (hiding, g.ui_started.elapsed(), g.replay.is_none() && g.native.is_none() && g.record.is_none() && g.native_rec.is_none())
         };
         if !hiding && lived > Duration::from_secs(2) && idle {
             tray_remove();
@@ -1975,7 +2039,7 @@ impl App {
         }
         let busy = {
             let g = self.m.lock().unwrap();
-            g.replay.is_some() || g.native.is_some() || g.record.is_some()
+            g.replay.is_some() || g.native.is_some() || g.record.is_some() || g.native_rec.is_some()
         };
         if !busy {
             ui_send("min");
@@ -2000,7 +2064,8 @@ impl App {
     }
 
     pub fn record_running(&self) -> bool {
-        self.m.lock().unwrap().record.is_some()
+        let g = self.m.lock().unwrap();
+        g.record.is_some() || g.native_rec.is_some()
     }
 
     /// Tray menu: 1 open, 2 replay on/off, 3 save replay, 4 screenshot, 5 record start/stop, 6 quit.
@@ -2081,7 +2146,7 @@ impl App {
         match id {
             HK_OVERLAY => self.toggle_ui(),
             HK_RECORD => {
-                let rec = self.m.lock().unwrap().record.is_some();
+                let rec = self.record_running();
                 std::thread::spawn(move || {
                     let a = app();
                     if rec {
@@ -2136,6 +2201,13 @@ impl Drop for RmDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+pub struct NativeRec {
+    pub eng: Arc<crate::engine::win::Engine>,
+    pub rec: Arc<Mutex<Option<crate::engine::rec::Recorder>>>,
+    pub started: Instant,
+    pub out: PathBuf,
+}
+
 struct RmFile(String);
 impl Drop for RmFile {
     fn drop(&mut self) {

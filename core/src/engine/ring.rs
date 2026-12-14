@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 /// Time-bounded ring of encoded packets. Old data is dropped only at keyframe boundaries so a snapshot always starts on a keyframe.
 pub struct Ring {
+    pub sink: Option<Box<dyn FnMut(&Packet) + Send>>,
     max_us: i64,
     q: VecDeque<Packet>,
     bytes: usize,
@@ -10,7 +11,7 @@ pub struct Ring {
 
 impl Ring {
     pub fn new(max_secs: f64) -> Ring {
-        Ring { max_us: (max_secs * 1e6) as i64, q: VecDeque::new(), bytes: 0 }
+        Ring { sink: None, max_us: (max_secs * 1e6) as i64, q: VecDeque::new(), bytes: 0 }
     }
     pub fn set_len(&mut self, max_secs: f64) {
         self.max_us = (max_secs * 1e6) as i64;
@@ -29,6 +30,7 @@ impl Ring {
         self.bytes = 0;
     }
     pub fn push(&mut self, p: Packet) {
+        if let Some(f) = self.sink.as_mut() { f(&p); }
         self.bytes += p.data.len();
         self.q.push_back(p);
         let newest = self.q.back().unwrap().pts_us;

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 pub mod mp4;
 pub mod mp4r;
+pub mod rec;
 pub mod ring;
 #[cfg(windows)]
 pub mod audio_win;
@@ -35,11 +36,13 @@ pub struct Packet {
 pub mod win {
     use super::{Codec, Packet};
     use std::sync::{Arc, Mutex};
-    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: bool, pub cursor: bool }
+    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: bool, pub cursor: bool, pub record: Option<std::sync::Arc<Mutex<Option<crate::engine::rec::Recorder>>>> }
     pub struct Engine { pub w: u32, pub h: u32, pub info: Arc<Mutex<String>>, pub error: Arc<Mutex<String>> }
+    pub fn display_size(_m: usize) -> Option<(u32, u32)> { None }
     impl Engine {
         pub fn start(_s: Settings) -> Result<Engine, String> { Err("the built-in engine is not available on this system yet".into()) }
         pub fn stop(&self) {}
+        pub fn stop_and_wait(&self) {}
         pub fn running(&self) -> bool { false }
         pub fn buffered_secs(&self) -> f64 { 0.0 }
         pub fn snapshot(&self, _secs: f64) -> Vec<Packet> { vec![] }
