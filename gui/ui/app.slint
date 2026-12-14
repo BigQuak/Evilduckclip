@@ -28,10 +28,35 @@ export struct Clip {
     sel: bool,
 }
 
-component Ico inherits Image {
+// Icons are drawn as vector paths, so they stay sharp at any size and display scaling.
+component Ico inherits Rectangle {
+    in property <string> name;
     in property <color> tint: Pal.text;
-    colorize: tint;
-    image-fit: contain;
+    property <string> d-stroke: root.name == "cam" ? "M4 8h3l1.5-2h7L17 8h3v11H4z M8.5 13a3.5 3.5 0 1 0 7 0 3.5 3.5 0 1 0 -7 0" : root.name == "close" ? "M1.5 1.5l9 9M10.5 1.5l-9 9" : root.name == "film" ? "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z" : root.name == "folder" ? "M3 6h6l2 2h10v11H3z" : root.name == "img" ? "M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10a2 2 0 0 1 2 -2z M4 18l5-5 4 4 3-3 4 4" : root.name == "max" ? "M1.5 1.5h9v9h-9z" : root.name == "min" ? "M1 6h10" : root.name == "power" ? "M12 3v9M6.3 6.8a8 8 0 1 0 11.4 0" : root.name == "rec" ? "M3 12a9 9 0 1 0 18 0 9 9 0 1 0 -18 0" : root.name == "restore" ? "M3.5 3.5V1.5h7v7h-2M1.5 3.5h7v7h-7z" : root.name == "save" ? "M5 4h11l3 3v13H5zM8 4v5h7V4M8 20v-6h8v6" : root.name == "stop" ? "" : root.name == "replay" ? "M3 12a9 9 0 1 0 3-6.7M3 4v5h5" : "";
+    property <string> d-fill: root.name == "cam" ? "" : root.name == "close" ? "" : root.name == "film" ? "M10 9v6l5-3z" : root.name == "folder" ? "" : root.name == "img" ? "M7.4 10a1.6 1.6 0 1 0 3.2 0 1.6 1.6 0 1 0 -3.2 0" : root.name == "max" ? "" : root.name == "min" ? "" : root.name == "power" ? "" : root.name == "rec" ? "M7.5 12a4.5 4.5 0 1 0 9 0 4.5 4.5 0 1 0 -9 0" : root.name == "restore" ? "" : root.name == "save" ? "" : root.name == "stop" ? "M8 6h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z" : root.name == "replay" ? "M10 8.5v7l5.5-3.5z" : "";
+    property <float> vb: root.name == "cam" ? 24 : root.name == "close" ? 12 : root.name == "film" ? 24 : root.name == "folder" ? 24 : root.name == "img" ? 24 : root.name == "max" ? 12 : root.name == "min" ? 12 : root.name == "power" ? 24 : root.name == "rec" ? 24 : root.name == "restore" ? 12 : root.name == "save" ? 24 : root.name == "stop" ? 24 : root.name == "replay" ? 24 : 24;
+    property <float> sw: root.name == "cam" ? 2.0 : root.name == "close" ? 1.4 : root.name == "film" ? 2.0 : root.name == "folder" ? 2.0 : root.name == "img" ? 2.0 : root.name == "max" ? 1.3 : root.name == "min" ? 1.4 : root.name == "power" ? 2.0 : root.name == "rec" ? 2.0 : root.name == "restore" ? 1.2 : root.name == "save" ? 2.0 : root.name == "stop" ? 2.0 : root.name == "replay" ? 2.0 : 2.0;
+    property <bool> round-cap: root.name == "cam" ? false : root.name == "close" ? false : root.name == "film" ? false : root.name == "folder" ? false : root.name == "img" ? false : root.name == "max" ? false : root.name == "min" ? false : root.name == "power" ? true : root.name == "rec" ? false : root.name == "restore" ? false : root.name == "save" ? true : root.name == "stop" ? false : root.name == "replay" ? true : false;
+    if root.d-stroke != "": Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.vb;
+        viewbox-height: root.vb;
+        commands: root.d-stroke;
+        stroke: root.tint;
+        stroke-width: root.width * root.sw / root.vb;
+        stroke-line-cap: root.round-cap ? round : butt;
+        stroke-line-join: round;
+        fill: transparent;
+    }
+    if root.d-fill != "": Path {
+        width: root.width;
+        height: root.height;
+        viewbox-width: root.vb;
+        viewbox-height: root.vb;
+        commands: root.d-fill;
+        fill: root.tint;
+    }
 }
 
 component Kbd inherits Rectangle {
@@ -84,7 +109,7 @@ component Sw inherits Rectangle {
 // action button: primary / ghost / danger, with optional icon and key badge
 component PBtn inherits Rectangle {
     in property <string> text;
-    in property <image> icon;
+    in property <string> icon;
     in property <string> kbd;
     in property <string> style: "primary";
     in property <bool> enabled: true;
@@ -101,9 +126,9 @@ component PBtn inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         spacing: 8px;
-        if root.icon.width > 0: VerticalLayout {
+        if root.icon != "": VerticalLayout {
             alignment: center;
-            Ico { source: root.icon; width: 18px; height: 18px; tint: root.style == "danger" ? #b3121a : root.style == "primary" ? white : Pal.text; }
+            Ico { name: root.icon; width: 18px; height: 18px; tint: root.style == "danger" ? #b3121a : root.style == "primary" ? white : Pal.text; }
         }
         Text {
             text: root.text.to-uppercase();
@@ -400,7 +425,7 @@ component ClipTile inherits Rectangle {
             image-fit: cover;
         }
         if !item.has-thumb: Ico {
-            source: item.kind == "image" ? @image-url("icons/img.svg") : @image-url("icons/film.svg");
+            name: item.kind == "image" ? "img" : "film";
             width: 28px;
             height: 28px;
             x: (parent.width - 28px) / 2;
@@ -565,13 +590,13 @@ component Timeline inherits Rectangle {
 }
 
 component WinBtn inherits Rectangle {
-    in property <image> icon;
+    in property <string> icon;
     in property <bool> close: false;
     callback clicked();
     width: 46px;
     height: 34px;
     background: ta.has-hover ? (close ? #e81123 : #ffffff17) : transparent;
-    Ico { source: root.icon; width: 12px; height: 12px; tint: ta.has-hover ? (close ? white : Pal.text) : Pal.dim; }
+    Ico { name: root.icon; width: 12px; height: 12px; tint: ta.has-hover ? (close ? white : Pal.text) : Pal.dim; }
     ta := TouchArea { clicked => { root.clicked(); } }
 }
 
@@ -845,7 +870,7 @@ export component App inherits Window {
                             border-width: 1px;
                             border-color: pw-ta.has-hover ? Pal.line2 : Pal.line;
                             background: pw-ta.has-hover ? #ffffff0d : transparent;
-                            Ico { source: @image-url("icons/power.svg"); width: 18px; height: 18px; tint: pw-ta.has-hover ? Pal.text : Pal.dim; }
+                            Ico { name: "power"; width: 18px; height: 18px; tint: pw-ta.has-hover ? Pal.text : Pal.dim; }
                             pw-ta := TouchArea { mouse-cursor: pointer; clicked => { root.act("quit", ""); } }
                         }
                     }
@@ -934,7 +959,7 @@ export component App inherits Window {
                                         border-width: 2px;
                                         border-color: root.replay-on ? Pal.accent : Pal.line2;
                                         background: root.replay-on ? #e8242c1a : #ffffff05;
-                                        Ico { source: @image-url("icons/replay.svg"); width: 30px; height: 30px; tint: root.replay-on ? Pal.accent2 : Pal.dim; }
+                                        Ico { name: "replay"; width: 30px; height: 30px; tint: root.replay-on ? Pal.accent2 : Pal.dim; }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                     VerticalLayout {
@@ -961,7 +986,7 @@ export component App inherits Window {
                                     }
                                 }
                                 Rectangle { vertical-stretch: 1; }
-                                PBtn { text: "Save replay"; icon: @image-url("icons/save.svg"); kbd: root.narrow ? "" : root.hk-save; enabled: root.replay-on; clicked => { root.act("replay-save", ""); } }
+                                PBtn { text: "Save replay"; icon: "save"; kbd: root.narrow ? "" : root.hk-save; enabled: root.replay-on; clicked => { root.act("replay-save", ""); } }
                             }
                         }
 
@@ -986,7 +1011,7 @@ export component App inherits Window {
                                         border-width: 2px;
                                         border-color: root.rec-on ? Pal.red : Pal.line2;
                                         background: root.rec-on ? #ee3b4d1a : #ffffff05;
-                                        Ico { source: @image-url("icons/rec.svg"); width: 30px; height: 30px; tint: root.rec-on ? #ff8b97 : Pal.dim; }
+                                        Ico { name: "rec"; width: 30px; height: 30px; tint: root.rec-on ? #ff8b97 : Pal.dim; }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                     VerticalLayout {
@@ -1000,7 +1025,7 @@ export component App inherits Window {
                                 Rectangle { vertical-stretch: 1; }
                                 PBtn {
                                     text: root.rec-on ? "Stop" : "Start";
-                                    icon: root.rec-on ? @image-url("icons/stop.svg") : @image-url("icons/rec.svg");
+                                    icon: root.rec-on ? "stop" : "rec";
                                     kbd: root.narrow ? "" : root.hk-record;
                                     style: root.rec-on ? "danger" : "primary";
                                     enabled: root.can-capture;
@@ -1030,14 +1055,14 @@ export component App inherits Window {
                                         border-width: 2px;
                                         border-color: Pal.line2;
                                         background: #ffffff05;
-                                        Ico { source: @image-url("icons/cam.svg"); width: 30px; height: 30px; tint: Pal.dim; }
+                                        Ico { name: "cam"; width: 30px; height: 30px; tint: Pal.dim; }
                                     }
                                 }
                                 Text { text: "SCREENSHOT"; color: Pal.text; font-size: root.narrow ? 13px : 15px; font-weight: 700; letter-spacing: root.narrow ? 1px : 1.5px; }
                                 Text { text: "Grab a lossless PNG of the selected display."; color: Pal.dim; font-size: root.narrow ? 12px : 12.5px; wrap: word-wrap; min-height: 36px; vertical-alignment: top; }
                                 Rectangle { height: 5px; border-radius: 3px; background: #ffffff12; }
                                 Rectangle { vertical-stretch: 1; }
-                                PBtn { text: "Capture"; icon: @image-url("icons/cam.svg"); kbd: root.narrow ? "" : root.hk-shot; style: "ghost"; enabled: root.can-capture; clicked => { root.act("shot", ""); } }
+                                PBtn { text: "Capture"; icon: "cam"; kbd: root.narrow ? "" : root.hk-shot; style: "ghost"; enabled: root.can-capture; clicked => { root.act("shot", ""); } }
                             }
                         }
                     }
@@ -1328,9 +1353,9 @@ export component App inherits Window {
             y: 0px;
             width: 138px;
             height: 34px;
-            WinBtn { icon: @image-url("icons/min.svg"); clicked => { root.win-act("min"); } }
-            WinBtn { icon: root.maxed ? @image-url("icons/restore.svg") : @image-url("icons/max.svg"); clicked => { root.win-act("max"); } }
-            WinBtn { icon: @image-url("icons/close.svg"); close: true; clicked => { root.win-act("close"); } }
+            WinBtn { icon: "min"; clicked => { root.win-act("min"); } }
+            WinBtn { icon: root.maxed ? "restore" : "max"; clicked => { root.win-act("max"); } }
+            WinBtn { icon: "close"; close: true; clicked => { root.win-act("close"); } }
         }
 
         // ---- toast
@@ -1483,7 +1508,7 @@ export component App inherits Window {
                             border-width: 1px;
                             border-color: cl-ta.has-hover ? Pal.line2 : Pal.line;
                             background: cl-ta.has-hover ? #ffffff0d : transparent;
-                            Ico { source: @image-url("icons/close.svg"); width: 14px; height: 14px; tint: Pal.dim; }
+                            Ico { name: "close"; width: 14px; height: 14px; tint: Pal.dim; }
                             cl-ta := TouchArea { enabled: !root.ed-busy; mouse-cursor: pointer; clicked => { root.ed-close(); } }
                         }
                     }
