@@ -106,7 +106,35 @@ fn hvcc(p: &Params) -> Vec<u8> {
 }
 
 /// Writes the packets (must start with a keyframe) as an MP4 file.
+pub struct AudioTrack {
+    pub rate: u32,
+    pub channels: u16,
+    /// AAC-LC AudioSpecificConfig (2 bytes for LC)
+    pub asc: Vec<u8>,
+    /// raw AAC frames (1024 samples each) with their capture time in microseconds
+    pub frames: Vec<(i64, Vec<u8>)>,
+}
+
+fn desc_len(n: usize) -> Vec<u8> { vec![0x80 | ((n >> 21) & 0x7f) as u8, 0x80 | ((n >> 14) & 0x7f) as u8, 0x80 | ((n >> 7) & 0x7f) as u8, (n & 0x7f) as u8] }
+
+fn esds(a: &AudioTrack, max_frame: usize) -> Vec<u8> {
+    let mut dsi = vec![0x05]; dsi.extend(desc_len(a.asc.len())); dsi.extend(&a.asc);
+    let mut dec = vec![0x40, 0x15, 0, 0, 0]; // AAC, audio stream, buffer size
+    dec.extend(be32(max_frame as u32 * 8)); // max bitrate (rough)
+    dec.extend(be32(0));
+    dec.extend(&dsi);
+    let mut d = vec![0x04]; d.extend(desc_len(dec.len())); d.extend(&dec);
+    let sl = [0x06u8, 0x80, 0x80, 0x80, 0x01, 0x02];
+    let mut es = vec![0x03]; es.extend(desc_len(3 + d.len() + sl.len())); es.extend([0, 1, 0]); es.extend(&d); es.extend(&sl);
+    fullbox(b"esds", 0, 0, &es)
+}
+
 pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]) -> Result<(), String> {
+    write_av(path, codec, w, h, pk, None)
+}
+
+/// Writes the packets (must start with a keyframe) and an optional AAC track as an MP4 file.
+pub fn write_av(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet], audio: Option<&AudioTrack>) -> Result<(), String> {
     if pk.is_empty() || !pk[0].key {
         return Err("nothing to save (no keyframe yet)".into());
     }
@@ -147,6 +175,11 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
         deltas.push(d.max(1) as u32);
     }
     let dur: u64 = deltas.iter().map(|&d| d as u64).sum();
+    // audio: only what falls inside the video's time span
+    let t_end = pk[pk.len() - 1].pts_us + 40_000;
+    let aframes: Vec<&(i64, Vec<u8>)> = audio.map(|a| a.frames.iter().filter(|f| f.0 >= t0 && f.0 <= t_end).collect()).unwrap_or_default();
+    let audio = if aframes.is_empty() { None } else { audio };
+    let a_bytes: usize = aframes.iter().map(|f| f.1.len()).sum();
 
     // stts (run-length)
     let mut stts = vec![];
@@ -168,6 +201,7 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
     stsc.extend(be32(1));
     stsc.extend(be32(1)); stsc.extend(be32(samples.len() as u32)); stsc.extend(be32(1)); // one chunk holds everything
 
+    let v_bytes: usize = samples.iter().map(|s| s.len()).sum();
     let build_moov = |chunk_off: u64| -> Vec<u8> {
         let mut entry = vec![0u8; 6];
         entry.extend(1u16.to_be_bytes()); // data ref index
@@ -198,14 +232,39 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
         let mut mvhd = vec![]; mvhd.extend(be32(0)); mvhd.extend(be32(0)); mvhd.extend(be32(1000)); mvhd.extend(be32((dur * 1000 / ts as u64) as u32));
         mvhd.extend(0x00010000u32.to_be_bytes()); mvhd.extend(0x0100u16.to_be_bytes()); mvhd.extend([0u8; 10]);
         for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000] { mvhd.extend(be32(v)); }
-        mvhd.extend([0u8; 24]); mvhd.extend(be32(2));
-        bx(b"moov", &[fullbox(b"mvhd", 0, 0, &mvhd), trak].concat())
+        mvhd.extend([0u8; 24]); mvhd.extend(be32(if audio.is_some() { 3 } else { 2 }));
+        let mut tracks = trak;
+        if let Some(a) = audio {
+            let n = aframes.len() as u32;
+            let mut e = vec![0u8; 6]; e.extend(1u16.to_be_bytes()); e.extend([0u8; 8]);
+            e.extend(a.channels.to_be_bytes()); e.extend(16u16.to_be_bytes()); e.extend([0u8; 4]);
+            e.extend((a.rate << 16).to_be_bytes());
+            e.extend(esds(a, aframes.iter().map(|f| f.1.len()).max().unwrap_or(0)));
+            let stsd = fullbox(b"stsd", 0, 0, &[&be32(1)[..], &bx(b"mp4a", &e)[..]].concat());
+            let stts = fullbox(b"stts", 0, 0, &[&be32(1)[..], &be32(n)[..], &be32(1024)[..]].concat());
+            let mut sz = vec![]; sz.extend(be32(0)); sz.extend(be32(n)); for f in &aframes { sz.extend(be32(f.1.len() as u32)); }
+            let stsc = fullbox(b"stsc", 0, 0, &[&be32(1)[..], &be32(1)[..], &be32(n)[..], &be32(1)[..]].concat());
+            let stco = fullbox(b"stco", 0, 0, &[&be32(1)[..], &be32((chunk_off + v_bytes as u64) as u32)[..]].concat());
+            let stbl = bx(b"stbl", &[stsd, stts, stsc, fullbox(b"stsz", 0, 0, &sz), stco].concat());
+            let dinf = bx(b"dinf", &fullbox(b"dref", 0, 0, &[&be32(1)[..], &fullbox(b"url ", 0, 1, &[])[..]].concat()));
+            let minf = bx(b"minf", &[fullbox(b"smhd", 0, 0, &[0u8; 4]), dinf, stbl].concat());
+            let adur = n as u64 * 1024;
+            let mut mdhd = vec![]; mdhd.extend(be32(0)); mdhd.extend(be32(0)); mdhd.extend(be32(a.rate)); mdhd.extend(be32(adur as u32)); mdhd.extend(0x55c4u16.to_be_bytes()); mdhd.extend(0u16.to_be_bytes());
+            let mut hdlr = vec![]; hdlr.extend(be32(0)); hdlr.extend(b"soun"); hdlr.extend([0u8; 12]); hdlr.extend(b"SoundHandler\0");
+            let mdia = bx(b"mdia", &[fullbox(b"mdhd", 0, 0, &mdhd), fullbox(b"hdlr", 0, 0, &hdlr), minf].concat());
+            let mut tkhd = vec![]; tkhd.extend(be32(0)); tkhd.extend(be32(0)); tkhd.extend(be32(2)); tkhd.extend(be32(0)); tkhd.extend(be32((adur * 1000 / a.rate as u64) as u32));
+            tkhd.extend([0u8; 8]); tkhd.extend(0u16.to_be_bytes()); tkhd.extend(0u16.to_be_bytes()); tkhd.extend(0x0100u16.to_be_bytes()); tkhd.extend(0u16.to_be_bytes());
+            for v in [0x10000u32, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000] { tkhd.extend(be32(v)); }
+            tkhd.extend(be32(0)); tkhd.extend(be32(0));
+            tracks.extend(bx(b"trak", &[fullbox(b"tkhd", 0, 3, &tkhd), mdia].concat()));
+        }
+        bx(b"moov", &[fullbox(b"mvhd", 0, 0, &mvhd), tracks].concat())
     };
     let mut ftyp = vec![];
     ftyp.extend(b"isom"); ftyp.extend(be32(512)); ftyp.extend(b"isomiso2mp41");
     let ftyp = bx(b"ftyp", &ftyp);
     let moov_len = build_moov(0).len();
-    let mdat_data: usize = samples.iter().map(|s| s.len()).sum();
+    let mdat_data: usize = v_bytes + a_bytes;
     let off = (ftyp.len() + moov_len + 8) as u64;
     if off + mdat_data as u64 > u32::MAX as u64 { return Err("clip is too large for this writer".into()); }
     let moov = build_moov(off);
@@ -214,6 +273,7 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
     let mut w_ = std::io::BufWriter::new(&mut f);
     w_.write_all(&ftyp).and_then(|_| w_.write_all(&moov)).and_then(|_| w_.write_all(&be32(mdat_data as u32 + 8))).and_then(|_| w_.write_all(b"mdat")).map_err(|e| e.to_string())?;
     for s in &samples { w_.write_all(s).map_err(|e| e.to_string())?; }
+    for f in &aframes { w_.write_all(&f.1).map_err(|e| e.to_string())?; }
     w_.flush().map_err(|e| e.to_string())?;
     drop(w_);
     drop(f);
@@ -246,5 +306,24 @@ pub fn dev_main(a: &[String]) -> i32 {
     let mut ring = super::ring::Ring::new(a.get(6).and_then(|s| s.parse().ok()).unwrap_or(1e9));
     for p in pk { ring.push(p); }
     let snap = ring.snapshot(1e9);
-    match write(std::path::Path::new(&a[1]), codec, w, h, &snap) { Ok(()) => 0, Err(e) => { eprintln!("{e}"); 1 } }
+    let mut audio = None;
+    if let Some(ap) = a.get(7) {
+        // ADTS AAC-LC file -> frames at 1024/rate spacing
+        if let Ok(ad) = std::fs::read(ap) {
+            let mut i = 0; let mut frames = vec![]; let mut rate = 48000; let mut ch = 2u16; let mut asc = vec![];
+            while i + 7 < ad.len() && ad[i] == 0xff && (ad[i + 1] & 0xf0) == 0xf0 {
+                let len = (((ad[i + 3] & 3) as usize) << 11) | ((ad[i + 4] as usize) << 3) | ((ad[i + 5] as usize) >> 5);
+                let sf = (ad[i + 2] >> 2) & 0xf;
+                rate = [96000u32, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000][sf as usize % 12];
+                ch = (((ad[i + 2] & 1) << 2) | (ad[i + 3] >> 6)) as u16;
+                let prof = (ad[i + 2] >> 6) + 1;
+                asc = vec![(prof << 3) | (sf >> 1), ((sf & 1) << 7) | ((ch as u8) << 3)];
+                let n = frames.len() as i64;
+                frames.push((n * 1024 * 1_000_000 / rate as i64, ad[i + 7..i + len].to_vec()));
+                i += len;
+            }
+            audio = Some(AudioTrack { rate, channels: ch, asc, frames });
+        }
+    }
+    match write_av(std::path::Path::new(&a[1]), codec, w, h, &snap, audio.as_ref()) { Ok(()) => 0, Err(e) => { eprintln!("{e}"); 1 } }
 }

@@ -18,6 +18,7 @@ pub struct Settings {
     pub fps: u32,
     pub bitrate_bps: u32,
     pub seconds: f64,
+    pub audio: bool,
 }
 
 pub struct Engine {
@@ -28,6 +29,7 @@ pub struct Engine {
     pub info: Arc<Mutex<String>>,
     pub error: Arc<Mutex<String>>,
     pub frames: Arc<AtomicI64>,
+    pub audio: Option<Arc<super::audio_win::AudioRing>>,
 }
 
 impl Engine {
@@ -43,19 +45,22 @@ impl Engine {
             info: Arc::new(Mutex::new(String::new())),
             error: Arc::new(Mutex::new(String::new())),
             frames: Arc::new(AtomicI64::new(0)),
+            audio: if s.audio { Some(Arc::new(super::audio_win::AudioRing::new(s.seconds))) } else { None },
         };
+        let t0 = Instant::now();
         let (stop, ring, info, err, frames) = (e.stop.clone(), e.ring.clone(), e.info.clone(), e.error.clone(), e.frames.clone());
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
             .name("native-capture".into())
             .spawn(move || {
-                let r = unsafe { run(s, rect, w, h, stop, ring, info, frames, &tx) };
+                let r = unsafe { run(s, rect, w, h, stop, ring, info, frames, t0, &tx) };
                 if let Err(m) = r {
                     *err.lock().unwrap() = m.clone();
                     let _ = tx.send(Err(m));
                 }
             })
             .map_err(|e| e.to_string())?;
+        if let Some(a) = &e.audio { super::audio_win::start(a.clone(), e.stop.clone(), t0, e.info.clone()); }
         match rx.recv_timeout(Duration::from_secs(20)) {
             Ok(Ok(())) => Ok(e),
             Ok(Err(m)) => Err(m),
@@ -76,6 +81,9 @@ impl Engine {
     }
     pub fn snapshot(&self, secs: f64) -> Vec<Packet> {
         self.ring.lock().unwrap().snapshot(secs)
+    }
+    pub fn audio_track(&self) -> Option<super::mp4::AudioTrack> {
+        self.audio.as_ref().and_then(|a| a.track())
     }
     pub fn codec(&self) -> Codec {
         Codec::H264
@@ -289,6 +297,7 @@ unsafe fn run(
     ring: Arc<Mutex<Ring>>,
     info: Arc<Mutex<String>>,
     frames: Arc<AtomicI64>,
+    t0: Instant,
     ready: &std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -330,7 +339,7 @@ unsafe fn run(
         let now = Instant::now();
         if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
         n += 1;
-        let pts = start.elapsed().as_micros() as i64 * 10;
+        let pts = t0.elapsed().as_micros() as i64 * 10;
         if enc.asynch {
             if let Err(e) = pump_events(&mut enc, &ring) {
                 result = Err(e);

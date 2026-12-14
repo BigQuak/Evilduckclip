@@ -5,6 +5,8 @@
 pub mod mp4;
 pub mod ring;
 #[cfg(windows)]
+pub mod audio_win;
+#[cfg(windows)]
 pub mod gpu;
 #[cfg(windows)]
 pub mod win;

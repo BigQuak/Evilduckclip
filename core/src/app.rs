@@ -614,6 +614,7 @@ impl App {
             fps: s.fps.clamp(15, 120) as u32,
             bitrate_bps: (mbps * 1e6) as u32,
             seconds: s.replay_seconds as f64,
+            audio: !s.audio_device.is_empty(),
         });
         match e {
             Ok(e) => {
@@ -646,7 +647,7 @@ impl App {
         }
         let dir = self.out_dir(&s)?;
         let out = dir.join(format!("{}.mp4", local_fmt(SystemTime::now(), "Replay_%Y-%m-%d_%H-%M-%S")));
-        if let Err(e) = crate::engine::mp4::write(&out, n.codec(), n.w, n.h, &pk) {
+        if let Err(e) = crate::engine::mp4::write_av(&out, n.codec(), n.w, n.h, &pk, n.audio_track().as_ref()) {
             self.set_err(&format!("save replay: {}", e));
             self.notify("err", "Could not save the replay");
             return Err(e);
@@ -1553,7 +1554,11 @@ impl App {
                 }
             }
         }
-        let list = if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
+        #[cfg(windows)]
+        let native = self.m.lock().unwrap().settings.native_engine;
+        #[cfg(not(windows))]
+        let native = false;
+        let list = if native { vec!["Desktop sound (what you hear)".to_string()] } else if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
         let mut g = self.m.lock().unwrap();
         g.audio_cache = Some(list.clone());
         g.audio_at = Instant::now();
