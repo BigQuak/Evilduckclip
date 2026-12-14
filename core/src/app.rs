@@ -1699,7 +1699,18 @@ impl App {
         {
             match crate::engine::decode_win::frame_jpeg(full, at, w) {
                 Ok(b) => return Some(b),
-                Err(e) => self.log_line(&format!("built-in decoder failed on {}: {}", win_base(&full.to_string_lossy()), e)),
+                Err(e) => {
+                    // some files (other muxers, extra tracks) are not accepted as they are: give the decoder a clean video-only copy
+                    let tmp = self.data_dir.join("decode-copy.mp4");
+                    if let Ok((rs, _)) = crate::engine::mp4r::trim_ex(full, &tmp, (at - 3.0).max(0.0), at + 2.0, true) {
+                        let r = crate::engine::decode_win::frame_jpeg(&tmp, (at - rs).max(0.0), w);
+                        let _ = fs::remove_file(&tmp);
+                        if let Ok(b) = r {
+                            return Some(b);
+                        }
+                    }
+                    self.log_line(&format!("built-in decoder failed on {}: {}", win_base(&full.to_string_lossy()), e));
+                }
             }
         }
         let ff = self.ffmpeg();

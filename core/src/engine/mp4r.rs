@@ -173,6 +173,11 @@ fn fullbox(kind: &[u8; 4], ver: u8, flags: u32, body: &[u8]) -> Vec<u8> {
 /// Copies [start, end) seconds of `src` into `dst`. The video start snaps back to the previous keyframe; audio is cut to
 /// match. Returns the real (start, end) in seconds.
 pub fn trim(src: &std::path::Path, dst: &std::path::Path, start: f64, end: f64) -> Result<(f64, f64), String> {
+    trim_ex(src, dst, start, end, false)
+}
+
+/// Like `trim`; `video_only` drops every other track (used to give picky decoders a clean copy to read).
+pub fn trim_ex(src: &std::path::Path, dst: &std::path::Path, start: f64, end: f64, video_only: bool) -> Result<(f64, f64), String> {
     let mp4 = open(src)?;
     let v = mp4.video().ok_or("the clip has no video track")?;
     let vts = v.timescale as f64;
@@ -185,6 +190,7 @@ pub fn trim(src: &std::path::Path, dst: &std::path::Path, start: f64, end: f64) 
     struct Out { video: bool, timescale: u32, entry: Vec<u8>, width: u32, height: u32, samples: Vec<(u64, u32)>, delta: Vec<u32>, cts: Vec<i32>, key: Vec<bool> }
     let mut outs: Vec<Out> = vec![];
     for t in &mp4.tracks {
+        if video_only && !t.video { continue; }
         let ts = t.timescale as f64;
         let (a, b) = if t.video { (first, last) } else {
             let a = t.dts.iter().position(|&d| d as f64 / ts >= real_start).unwrap_or(t.dts.len());
