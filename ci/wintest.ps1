@@ -228,6 +228,7 @@ try {
     }
   }
   [void](Post "/api/replay/stop"); Start-Sleep 3
+  $cl2 = Join-Path $data "capture.log"; if (Test-Path $cl2) { Get-Content $cl2 | Where-Object { $_ -match "native engine" } | ForEach-Object { L $_ } }
   CK "built-in engine: app survives stopping it" ($null -ne (Wait-Api 5))
   $ns.nativeEngine = $false
   [void](Post "/api/settings" $ns)
