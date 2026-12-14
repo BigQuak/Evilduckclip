@@ -265,6 +265,14 @@ fn handle(mut s: TcpStream) {
             Some(f) if q("t") == a.token => serve_file(&mut s, &req, &f),
             _ => text_resp(&mut s, 404, "404 page not found"),
         },
+        "/api/frame" => {
+            let w = q("w").parse::<u32>().unwrap_or(960).clamp(64, 1920);
+            let at = q("at").parse::<f64>().unwrap_or(0.0);
+            match a.clip_path(&q("path")).filter(|_| q("t") == a.token).and_then(|f| a.frame_jpeg(&f, at, w)) {
+                Some(b) => send(&mut s, 200, "image/jpeg", &[("Cache-Control", "no-store".into())], &b),
+                None => text_resp(&mut s, 404, "404 page not found"),
+            }
+        }
         "/api/recent" => json_resp(&mut s, &serde_json::to_value(a.recent()).unwrap()),
         "/api/settings" => {
             let Ok(ns) = serde_json::from_slice::<Settings>(&req.body) else { return text_resp(&mut s, 400, "bad request") };

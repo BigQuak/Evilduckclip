@@ -26,7 +26,7 @@ struct Ctx {
     upd: Value,
     tx_thumb: mpsc::Sender<(String, String)>,
     ed: Option<Ed>,
-    tx_frame: mpsc::Sender<(String, String, f64)>,
+    tx_frame: mpsc::Sender<(String, String, String, f64)>,
 }
 
 struct Ed { path: String, url: String, dur: f64, start: f64, end: f64, pos: f64, precise: bool, busy: bool }
@@ -48,7 +48,7 @@ fn ed_sync(ui: &App, e: &Ed) {
 fn ed_frame(c: &Ctx) {
     if let Some(e) = &c.ed {
         let ff = s_of(&c.state["ffmpegPath"]);
-        let _ = c.tx_frame.send((if ff.is_empty() { "ffmpeg".into() } else { ff }, e.url.clone(), e.pos));
+        let _ = c.tx_frame.send((if ff.is_empty() { "ffmpeg".into() } else { ff }, e.url.clone(), e.path.clone(), e.pos));
     }
 }
 fn grab_frame(ff: &str, url: &str, t: f64) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
@@ -349,13 +349,16 @@ pub fn run_ui(args: Vec<String>) {
     ui.set_clips(ModelRc::from(clips_model.clone()));
     CLIPS.with(|m| *m.borrow_mut() = Some(clips_model));
     let (tx_thumb, rx_thumb) = mpsc::channel::<(String, String)>();
-    let (tx_frame, rx_frame) = mpsc::channel::<(String, String, f64)>();
+    let (tx_frame, rx_frame) = mpsc::channel::<(String, String, String, f64)>();
     {
         let weak = ui.as_weak();
+        let api = api.clone();
         std::thread::spawn(move || {
             while let Ok(mut r) = rx_frame.recv() {
                 while let Ok(n) = rx_frame.try_recv() { r = n; } // only the latest position matters
-                if let Some(buf) = grab_frame(&r.0, &r.1, r.2) {
+                // the daemon decodes (Windows: built-in decoders, no ffmpeg); only fall back to our own ffmpeg call if it cannot
+                let via_daemon = api.raw("GET", &format!("/api/frame?path={}&at={:.3}&w=960&t={}", enc(&r.2), r.3, api.token), None).and_then(|b| decode_jpeg(&b));
+                if let Some(buf) = via_daemon.or_else(|| grab_frame(&r.0, &r.1, r.3)) {
                     let _ = weak.upgrade_in_event_loop(move |ui| { ui.set_ed_frame(slint::Image::from_rgba8(buf)); ui.set_ed_has_frame(true); });
                 }
             }

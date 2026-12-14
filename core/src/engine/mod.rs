@@ -10,6 +10,8 @@ pub mod audio_win;
 #[cfg(windows)]
 pub mod cursor_win;
 #[cfg(windows)]
+pub mod decode_win;
+#[cfg(windows)]
 pub mod gpu;
 #[cfg(windows)]
 pub mod win;

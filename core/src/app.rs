@@ -1693,6 +1693,27 @@ impl App {
         Ok(new_rel)
     }
 
+    /// One decoded picture of a clip as a JPEG: Windows' own decoders first, ffmpeg (if installed) as the fallback.
+    pub fn frame_jpeg(&self, full: &Path, at: f64, w: u32) -> Option<Vec<u8>> {
+        #[cfg(windows)]
+        {
+            match crate::engine::decode_win::frame_jpeg(full, at, w) {
+                Ok(b) => return Some(b),
+                Err(e) => self.log_line(&format!("built-in decoder failed on {}: {}", win_base(&full.to_string_lossy()), e)),
+            }
+        }
+        let ff = self.ffmpeg();
+        if ff.is_empty() {
+            return None;
+        }
+        let mut cmd = Command::new(&ff);
+        cmd.args(["-v", "error", "-ss", &format!("{:.3}", at.max(0.0)), "-i", &full.to_string_lossy(), "-frames:v", "1", "-vf", &format!("scale={}:-2", w), "-q:v", "5", "-f", "image2pipe", "-vcodec", "mjpeg", "-"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        nice_child(&mut cmd);
+        let out = cmd.output().ok()?;
+        if out.stdout.len() > 100 { Some(out.stdout) } else { None }
+    }
+
     /// A small JPEG preview of a clip or screenshot, made on first use and cached.
     pub fn thumb_path(&self, rel: &str) -> Option<PathBuf> {
         let full = self.media_path(rel).filter(|p| p.is_file())?;
@@ -1707,14 +1728,25 @@ impl App {
         if out.is_file() {
             return Some(out);
         }
-        if self.ffmpeg().is_empty() {
-            return None;
-        }
         let _g = self.thumb_mu.lock().unwrap();
         if out.is_file() {
             return Some(out);
         }
         let _ = fs::create_dir_all(&dir);
+        let is_img0 = full.extension().map_or(false, |e| e.to_string_lossy().eq_ignore_ascii_case("png"));
+        if !is_img0 {
+            // our own decoding path (no ffmpeg needed on Windows)
+            let dur = self.clip_duration(&full).unwrap_or(0.0);
+            let at = if dur > 2.0 { 1.0 } else { 0.0 };
+            if let Some(b) = self.frame_jpeg(&full, at, 360) {
+                if fs::write(&out, b).is_ok() {
+                    return Some(out);
+                }
+            }
+        }
+        if self.ffmpeg().is_empty() {
+            return None;
+        }
         let is_img = full.extension().map_or(false, |e| e.to_string_lossy().eq_ignore_ascii_case("png"));
         let (inp, outs) = (full.to_string_lossy().to_string(), out.to_string_lossy().to_string());
         let try_at = |ss: Option<&str>| -> bool {
