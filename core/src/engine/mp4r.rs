@@ -287,3 +287,30 @@ pub fn dev_main(a: &[String]) -> i32 {
         _ => 2,
     }
 }
+
+/// The AAC frames of `track` that fall into [start, end) seconds, ready for `mp4::write_av` (times re-based to 0).
+pub fn aac_slice(src: &std::path::Path, t: &Track, start: f64, end: f64) -> Result<super::mp4::AudioTrack, String> {
+    let e = &t.entry;
+    if e.len() < 36 || &e[4..8] != b"mp4a" { return Err("not AAC".into()); }
+    let channels = u16::from_be_bytes([e[24], e[25]]);
+    let rate = u32::from_be_bytes([e[32], e[33], e[34], e[35]]) >> 16;
+    // AudioSpecificConfig: the DecoderSpecificInfo (tag 0x05) inside esds
+    let mut asc = vec![];
+    if let Some(i) = e.windows(2).position(|w| w[0] == 0x05 && w[1] < 0x40) {
+        let n = e[i + 1] as usize;
+        if i + 2 + n <= e.len() { asc = e[i + 2..i + 2 + n].to_vec(); }
+    }
+    if asc.is_empty() { return Err("no AAC configuration".into()); }
+    let ts = t.timescale as f64;
+    let mut f = std::fs::File::open(src).map_err(|x| x.to_string())?;
+    let mut frames = vec![];
+    for i in 0..t.dts.len() {
+        let at = t.dts[i] as f64 / ts;
+        if at < start { continue; }
+        if at >= end { break; }
+        let mut b = vec![0u8; t.size[i] as usize];
+        f.seek(SeekFrom::Start(t.off[i])).and_then(|_| f.read_exact(&mut b)).map_err(|x| x.to_string())?;
+        frames.push((((at - start) * 1e6) as i64, b));
+    }
+    Ok(super::mp4::AudioTrack { rate, channels, asc, frames })
+}

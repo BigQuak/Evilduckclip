@@ -1977,6 +1977,31 @@ impl App {
                 return Ok(rel);
             }
         }
+        #[cfg(windows)]
+        if req.precise && s.native_engine {
+            // frame-exact cut with Windows' own decoder and encoder (no ffmpeg)
+            let full_s = full.to_string_lossy().to_string();
+            let final_s = if req.replace { full_s.clone() } else { clip::trim_name(&full_s, &|p| Path::new(p).is_file()) };
+            let tmp = format!("{}.part.mp4", final_s.trim_end_matches(".mp4"));
+            let _rm = RmFile(tmp.clone());
+            let bps = (target_mbps(&s).clamp(2.0, 150.0) * 1e6) as u32;
+            match crate::engine::decode_win::trim_precise(&full, Path::new(&tmp), start, end, bps, s.codec == "hevc") {
+                Ok(()) if fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false) => {
+                    fs::rename(&tmp, &final_s).map_err(|e| format!("could not save the trimmed clip (is it open in another program?): {}", e))?;
+                    let rel = Path::new(&final_s).strip_prefix(&s.output_dir).map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| win_base(&final_s).to_string());
+                    self.notify("ok", &format!("Trimmed clip saved: {}", rel));
+                    return Ok(rel);
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    self.log_line(&format!("built-in precise trim failed: {}", e));
+                    if self.ffmpeg().is_empty() {
+                        return Err(format!("precise trim failed: {}", e));
+                    }
+                }
+            }
+        }
         let mut venc = vec![];
         if req.precise {
             let mut ts = s.clone();

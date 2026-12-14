@@ -242,6 +242,18 @@ try {
     CK "built-in engine: frame grab returns a JPEG" ($b.Length -gt 1000 -and $b[0] -eq 0xFF -and $b[1] -eq 0xD8) ("bytes=" + $b.Length)
     [IO.File]::WriteAllBytes((Join-Path $Out "native_frame.jpg"), $b)
   } catch { CK "built-in engine: frame grab returns a JPEG" $false $_.Exception.Message }
+  # frame-exact trim with the built-in decoder and encoder, and a lossless one
+  foreach ($prec in @($true, $false)) {
+    try {
+      $tr = Post "/api/trim" @{ path = $rel; start = 2.0; end = 5.0; replace = $false; precise = $prec }
+      L "native trim precise=$prec -> $($tr | ConvertTo-Json -Compress)"
+      $tn = Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter "Replay_*trim*.mp4" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+      $durT = ""
+      if ($tn -and $st.ffmpegPath) { $durT = (& (Join-Path (Split-Path $st.ffmpegPath) "ffprobe.exe") -v error -show_entries format=duration -of csv=p=0 $tn.FullName 2>&1 | Out-String).Trim() }
+      CK "built-in engine: trim precise=$prec" ($tr.ok -eq $true -and $durT -ne "" -and [double]$durT -gt 1.5 -and [double]$durT -lt 6) "dur=$durT $($tr | ConvertTo-Json -Compress)"
+      if ($tn) { Copy-Item $tn.FullName (Join-Path $Out ("native_trim_precise_$prec.mp4")) -ErrorAction SilentlyContinue; Remove-Item $tn.FullName -ErrorAction SilentlyContinue }
+    } catch { CK "built-in engine: trim precise=$prec" $false $_.Exception.Message }
+  }
   # long recording without ffmpeg
   try {
     $vroot = Join-Path $env:USERPROFILE "Videos\EvilDuckClip"

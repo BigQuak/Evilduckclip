@@ -487,3 +487,45 @@ pub fn screenshot_png(monitor: usize, cursor: bool, out: &std::path::Path) -> Re
         std::fs::rename(&tmp, out).map_err(|e| e.to_string())
     }
 }
+
+/// Encodes a stream of NV12 pictures (`next` returns picture bytes + time in microseconds, None at the end) with the
+/// same Media Foundation encoder the live engine uses. Used for frame-exact trimming.
+pub fn encode_frames(w: u32, h: u32, fps: u32, bitrate_bps: u32, hevc: bool, mut next: impl FnMut() -> Option<(Vec<u8>, i64)>) -> Result<Vec<Packet>, String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(hr)?;
+        let r = (|| -> Result<Vec<Packet>, String> {
+            let mut enc = open_encoder(w, h, fps, bitrate_bps, hevc)?;
+            let ring = Mutex::new(Ring::new(1e9));
+            let step = 10_000_000i64 / fps.max(1) as i64;
+            while let Some((nv12, pts_us)) = next() {
+                if enc.asynch {
+                    let t = Instant::now();
+                    while enc.need_input <= 0 {
+                        pump_events(&mut enc, &ring)?;
+                        if enc.need_input > 0 { break; }
+                        if t.elapsed() > Duration::from_secs(10) { return Err("the encoder stopped responding".into()); }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                let sample = make_sample(&nv12, pts_us * 10, step)?;
+                enc.t.ProcessInput(0, &sample, 0).map_err(hr)?;
+                enc.fifo.push_back(pts_us);
+                if enc.asynch { enc.need_input -= 1; } else { drain(&mut enc, &ring)?; }
+            }
+            let _ = enc.t.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = enc.t.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+            let t = Instant::now();
+            loop {
+                if enc.asynch { pump_events(&mut enc, &ring)?; } else { drain(&mut enc, &ring)?; }
+                if enc.fifo.is_empty() || t.elapsed() > Duration::from_secs(10) { break; }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let v = ring.lock().unwrap().snapshot(1e9);
+            drop(enc);
+            Ok(v)
+        })();
+        let _ = MFShutdown();
+        r
+    }
+}
