@@ -191,6 +191,7 @@ try {
   [void](Post "/api/replay/stop"); Start-Sleep 4
   $ns = (Get-St).settings
   $ns | Add-Member -NotePropertyName nativeEngine -NotePropertyValue $true -Force
+  $ns | Add-Member -NotePropertyName audioDevice -NotePropertyValue 'Desktop sound (what you hear)' -Force
   $ns.replaySeconds = 30
   [void](Post "/api/settings" $ns); Start-Sleep 1
   $beforeN = @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos") -Recurse -Include *.mp4 -ErrorAction SilentlyContinue).Count
@@ -222,6 +223,7 @@ try {
       $fp = Join-Path (Split-Path $ffm) "ffprobe.exe"
       if (Test-Path $fp) {
         $nf = (& $fp -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 $nc.FullName 2>&1 | Out-String).Trim()
+        L ("audio streams in the native clip: " + (& $fp -v error -select_streams a -show_entries stream=codec_name,sample_rate,channels,duration -of csv=p=0 $nc.FullName 2>&1 | Out-String))
         CK "built-in engine: every frame decodes" ([int]($nf -replace '[^0-9]','') -gt 100) "frames=$nf"
       }
       if (Test-Path $fp) { L (& $fp -v error -show_entries "format=duration:stream=codec_name,width,height,nb_frames" -of csv=p=0 $nc.FullName 2>&1 | Out-String) }
@@ -230,6 +232,7 @@ try {
   [void](Post "/api/replay/stop"); Start-Sleep 3
   $cl2 = Join-Path $data "capture.log"; if (Test-Path $cl2) { Get-Content $cl2 | Where-Object { $_ -match "native engine" } | ForEach-Object { L $_ } }
   CK "built-in engine: app survives stopping it" ($null -ne (Wait-Api 5))
+  $ns | Add-Member -NotePropertyName audioDevice -NotePropertyValue '' -Force
   $ns.nativeEngine = $false
   [void](Post "/api/settings" $ns)
 } catch { L "built-in engine test crashed: $_" }
