@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod app;
+mod engine;
 mod appname;
 mod clip;
 mod hk;
@@ -52,6 +53,9 @@ fn main() {
         if args.len() >= 3 && args[0] == "--toast" {
             toast_win::run(&args[1], &args[2]);
         }
+    }
+    if args.first().map(|s| s.as_str()) == Some("--mux-annexb") {
+        std::process::exit(engine::mp4::dev_main(&args[1..]));
     }
     if args.first().map(|s| s.as_str()) == Some("--pwcap") {
         way::pwcap_main(&args[1..]);

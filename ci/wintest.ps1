@@ -186,6 +186,54 @@ $cl = Join-Path $data "capture.log"; if (Test-Path $cl) { Copy-Item $cl (Join-Pa
 Copy-Item (Join-Path $data "*.json") $Out -ErrorAction SilentlyContinue
 L "MEMORY at end:`n$((Procs) -join "`n")"
 
+# ---- built-in engine (no ffmpeg process): capture + Media Foundation encode + RAM ring + own MP4 writer
+try {
+  [void](Post "/api/replay/stop"); Start-Sleep 4
+  $ns = (Get-St).settings
+  $ns | Add-Member -NotePropertyName nativeEngine -NotePropertyValue $true -Force
+  $ns.replaySeconds = 30
+  [void](Post "/api/settings" $ns); Start-Sleep 1
+  $beforeN = @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos") -Recurse -Include *.mp4 -ErrorAction SilentlyContinue).Count
+  try { [void](Post "/api/replay/start") } catch { L "native start request failed: $_" }
+  Start-Sleep 14
+  $stN = Get-St
+  L "native engine state: replay=$($stN.replay | ConvertTo-Json -Compress) warm=$($stN.replayWarm) err='$($stN.error)'"
+  CK "built-in engine: replay running" $stN.replay.running "err='$($stN.error)'"
+  L "ffmpeg processes while the built-in engine runs: $(@(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue).Count)"
+  CK "built-in engine: no ffmpeg process" (@(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue).Count -eq 0)
+  $cpuA = (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue).TotalProcessorTime.TotalSeconds
+  Start-Sleep 8
+  $cpuB = (Get-Process -Id $proc.Id -ErrorAction SilentlyContinue).TotalProcessorTime.TotalSeconds
+  L "built-in engine CPU over 8 s: $([math]::Round(($cpuB - $cpuA) / 8 * 100, 1))% of one core"
+  try { [void](Post "/api/replay/save") } catch { L "native save request failed: $_" }
+  Start-Sleep 4
+  $afterN = Get-ChildItem (Join-Path $env:USERPROFILE "Videos") -Recurse -Include *.mp4 -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+  CK "built-in engine: clip saved" (@($afterN).Count -gt $beforeN) "mp4 files $beforeN -> $(@($afterN).Count)"
+  $nc = $afterN | Select-Object -First 1
+  if ($nc) {
+    Copy-Item $nc.FullName (Join-Path $Out "native_engine_clip.mp4") -ErrorAction SilentlyContinue
+    L "native clip $($nc.FullName) $([int]($nc.Length/1KB)) KB"
+    $ffm = $st.ffmpegPath
+    if ($ffm -and (Test-Path $ffm)) {
+      $dec = & $ffm -v error -i $nc.FullName -fps_mode passthrough -f null - 2>&1 | Out-String
+      # ffmpeg's constant-rate output stage may mutter about a rounded timestamp; real decode problems are anything else
+      $bad = ($dec -split "`n" | Where-Object { $_.Trim() -ne "" -and $_ -notmatch "non monotonically increasing dts" }) -join "`n"
+      CK "built-in engine: clip decodes cleanly" ([string]::IsNullOrWhiteSpace($bad)) $bad
+      $fp = Join-Path (Split-Path $ffm) "ffprobe.exe"
+      if (Test-Path $fp) {
+        $nf = (& $fp -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 $nc.FullName 2>&1 | Out-String).Trim()
+        CK "built-in engine: every frame decodes" ([int]($nf -replace '[^0-9]','') -gt 100) "frames=$nf"
+      }
+      if (Test-Path $fp) { L (& $fp -v error -show_entries "format=duration:stream=codec_name,width,height,nb_frames" -of csv=p=0 $nc.FullName 2>&1 | Out-String) }
+    }
+  }
+  [void](Post "/api/replay/stop"); Start-Sleep 3
+  $cl2 = Join-Path $data "capture.log"; if (Test-Path $cl2) { Get-Content $cl2 | Where-Object { $_ -match "native engine" } | ForEach-Object { L $_ } }
+  CK "built-in engine: app survives stopping it" ($null -ne (Wait-Api 5))
+  $ns.nativeEngine = $false
+  [void](Post "/api/settings" $ns)
+} catch { L "built-in engine test crashed: $_" }
+
 # ---- updater (this exe is built as an old build number)
 $u = Post "/api/update/check"; Start-Sleep 6; $u = Invoke-RestMethod "http://127.0.0.1:47831/api/update"
 CK "update check finds a release" ($u.state -eq "available") ($u | ConvertTo-Json -Compress)

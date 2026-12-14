@@ -203,6 +203,8 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_cursor(st["cursor"].as_bool().unwrap_or(true));
     ui.set_show_light(s["wayland"].as_bool().unwrap_or(false) || s["windows"].as_bool().unwrap_or(false));
     ui.set_light(st["lightCapture"].as_bool().unwrap_or(false));
+    ui.set_show_native(s["windows"].as_bool().unwrap_or(false));
+    ui.set_native(st["nativeEngine"].as_bool().unwrap_or(false));
     ui.set_indicator(!st["noIndicator"].as_bool().unwrap_or(false));
     ui.set_startup(st["runAtStartup"].as_bool().unwrap_or(false));
     ui.set_auto_replay(st["replayAuto"].as_bool().unwrap_or(true));
@@ -491,7 +493,7 @@ pub fn run_ui(args: Vec<String>) {
             let v = val.to_string();
             let nv: Value = match key.as_str() {
                 "fps" | "bitrate" | "replaySeconds" => json!(v.parse::<i64>().unwrap_or(60)),
-                "lightCapture" | "cursor" | "runAtStartup" | "replayAuto" | "sounds" | "appFolders" => json!(v == "1"),
+                "lightCapture" | "nativeEngine" | "cursor" | "runAtStartup" | "replayAuto" | "sounds" | "appFolders" => json!(v == "1"),
                 "indicator" => { save_setting(&api, &st, "noIndicator", json!(v != "1")); return; }
                 "monitor" => {
                     let names = st["monitorNames"].as_array().cloned().unwrap_or_default();
@@ -637,6 +639,23 @@ pub fn run_ui(args: Vec<String>) {
         let ctx2 = ctx.clone(); let weak = ui.as_weak();
         ui.on_ed_mode(move |p| { let Some(ui) = weak.upgrade() else { return }; let mut c = ctx2.borrow_mut(); if let Some(e) = c.ed.as_mut() { e.precise = p; ed_sync(&ui, e); } });
         let ctx2 = ctx.clone();
+        { let ctx2 = ctx.clone(); let weak = ui.as_weak();
+          ui.on_ed_play(move || { let Some(ui) = weak.upgrade() else { return }; let _ = &ctx2; ui.set_ed_playing(!ui.get_ed_playing()); }); }
+        { let ctx2 = ctx.clone(); let weak = ui.as_weak();
+          let tm = slint::Timer::default();
+          tm.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(250), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_ed_playing() { return; }
+            let mut c = ctx2.borrow_mut();
+            let mut stop = true;
+            if let Some(e) = c.ed.as_mut() {
+                if e.pos + 0.25 < e.end { e.pos += 0.25; stop = false; } else { e.pos = e.start; }
+                ed_sync(&ui, e);
+            }
+            ed_frame(&c);
+            if stop { ui.set_ed_playing(false); }
+          });
+          std::mem::forget(tm); }
         ui.on_ed_open(move || { let c = ctx2.borrow(); if let Some(e) = &c.ed { post(&c.api, "/api/open", json!({"path": e.path})); } });
         let ctx2 = ctx.clone(); let weak = ui.as_weak();
         ui.on_ed_save(move |replace| {

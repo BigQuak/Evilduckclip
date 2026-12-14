@@ -70,6 +70,8 @@ pub struct Settings {
     pub run_at_startup: bool,
     /// Linux/Wayland: convert frames in the capture helper (less data for ffmpeg, less CPU).
     pub light_capture: bool,
+    /// Experimental: capture and encode inside EvilDuckClip (no ffmpeg), keep the replay buffer in RAM. Windows only for now.
+    pub native_engine: bool,
     /// Turn Instant Replay on whenever the app starts, unless it was last turned off by hand.
     pub replay_auto: bool,
 }
@@ -271,7 +273,13 @@ pub fn spoken_duration(sec: i64) -> String {
 impl Inner {
     /// A restart is under way and the capture is not failing over and over (then it is honestly shown as off).
     pub fn replay_pending(&self) -> bool {
-        self.replay_quiet && self.restarts.iter().filter(|t| t.elapsed() < Duration::from_secs(120)).count() <= 4
+        self.native.is_some() || self.replay_quiet && self.restarts.iter().filter(|t| t.elapsed() < Duration::from_secs(120)).count() <= 4
+    }
+}
+
+impl Inner {
+    pub fn native_buffered(&self) -> i64 {
+        self.native.as_ref().map(|n| n.buffered_secs() as i64).unwrap_or(0)
     }
 }
 
@@ -473,6 +481,7 @@ pub struct Inner {
     pub blackout: bool,
     pub settings: Settings,
     pub replay: Option<Arc<Session>>,
+    pub native: Option<Arc<crate::engine::win::Engine>>,
     pub record: Option<Arc<Session>>,
     pub probe_cache: HashMap<String, bool>,
     pub detecting: bool,
@@ -523,7 +532,7 @@ pub fn init_app() -> &'static App {
     };
     let inner = Inner {
         hk_last: String::new(), hk_last_at: None, replay_stop: None, conv_cpu: false, dd_sys: false, dd_adapter: 0, dd_out: -1, dd_probe: false, replay_quiet: false, fg_change: Instant::now(), last_fg: 0, perf_fps: 0, perf_h: 0, perf_note: String::new(), perf_at: None, conv_at: None, cap_mode: String::new(), restarts: vec![],
-        ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, record: None,
+        ffmpeg: String::new(), has_dd: false, blackout: false, settings: default_settings(), replay: None, native: None, record: None,
         probe_cache: HashMap::new(), detecting: false, installing: false, toast: Toast::default(), last_err: String::new(),
         ui: false, ui_started: Instant::now(), hiding: false, hotkey_bad: vec![], hotkey_labs: Default::default(),
         cur_hwnd: 0, cur_path: String::new(), cur_pid: 0, info_cache: HashMap::new(), audio_cache: None, audio_at: Instant::now(),
@@ -595,6 +604,58 @@ fn norm_app(s: &str) -> String {
 }
 
 impl App {
+    fn start_native(&self, s: &Settings) -> Result<(), String> {
+        if self.m.lock().unwrap().native.is_some() {
+            return Err("Instant Replay is already on".into());
+        }
+        let mbps = target_mbps(s).clamp(2.0, 150.0);
+        let e = crate::engine::win::Engine::start(crate::engine::win::Settings {
+            monitor: s.monitor.max(0) as usize,
+            fps: s.fps.clamp(15, 120) as u32,
+            bitrate_bps: (mbps * 1e6) as u32,
+            seconds: s.replay_seconds as f64,
+        });
+        match e {
+            Ok(e) => {
+                let info = e.info.lock().unwrap().clone();
+                self.log_line(&format!("native engine started: {}x{} {}", e.w, e.h, info));
+                self.m.lock().unwrap().native = Some(Arc::new(e));
+                self.notify("rec", "Instant Replay is on");
+                Ok(())
+            }
+            Err(m) => {
+                self.set_err(&format!("The built-in engine could not start: {}. Turn off \"Built-in engine\" in settings to use ffmpeg instead.", m));
+                Err(m)
+            }
+        }
+    }
+
+    fn save_native(&self, n: &Arc<crate::engine::win::Engine>) -> Result<(), String> {
+        let s = self.m.lock().unwrap().settings.clone();
+        if !n.running() {
+            let m = n.error.lock().unwrap().clone();
+            self.m.lock().unwrap().native = None;
+            self.set_err(&format!("The built-in engine stopped: {}", m));
+            self.notify("err", "Instant Replay stopped - turn it on again");
+            return Err(m);
+        }
+        let pk = n.snapshot(s.replay_seconds as f64);
+        if pk.is_empty() {
+            self.notify("err", "Instant Replay only just started - try again in a few seconds");
+            return Err("nothing buffered yet".into());
+        }
+        let dir = self.out_dir(&s)?;
+        let out = dir.join(format!("{}.mp4", local_fmt(SystemTime::now(), "Replay_%Y-%m-%d_%H-%M-%S")));
+        if let Err(e) = crate::engine::mp4::write(&out, n.codec(), n.w, n.h, &pk) {
+            self.set_err(&format!("save replay: {}", e));
+            self.notify("err", "Could not save the replay");
+            return Err(e);
+        }
+        let folder = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.notify("ok", &format!("Saved a {} replay of this monitor to \"{}\"", spoken_duration(s.replay_seconds), folder));
+        Ok(())
+    }
+
     fn settings_path(&self) -> PathBuf {
         self.data_dir.join("settings.json")
     }
@@ -1186,6 +1247,9 @@ impl App {
 
     pub fn start_replay(&self) -> Result<(), String> {
         let s = self.snapshot()?;
+        if s.native_engine {
+            return self.start_native(&s);
+        }
         let prev = {
             let mut g = self.m.lock().unwrap();
             self.reap_locked(&mut g);
@@ -1312,6 +1376,12 @@ impl App {
     }
 
     pub fn stop_replay(&self) -> Result<(), String> {
+        let nat = self.m.lock().unwrap().native.take();
+        if let Some(n) = nat {
+            n.stop();
+            self.notify("info", "Instant Replay is off");
+            return Ok(());
+        }
         let (s, done) = {
             let mut g = self.m.lock().unwrap();
             let Some(s) = g.replay.take() else {
@@ -1336,6 +1406,10 @@ impl App {
     }
 
     pub fn save_replay(&self) -> Result<(), String> {
+        let nat = self.m.lock().unwrap().native.clone();
+        if let Some(n) = nat {
+            return self.save_native(&n);
+        }
         let (r, s) = {
             let mut g = self.m.lock().unwrap();
             self.reap_locked(&mut g);
@@ -1784,7 +1858,7 @@ impl App {
             let hiding = g.hiding;
             g.hiding = false;
             g.ui = false;
-            (hiding, g.ui_started.elapsed(), g.replay.is_none() && g.record.is_none())
+            (hiding, g.ui_started.elapsed(), g.replay.is_none() && g.native.is_none() && g.record.is_none())
         };
         if !hiding && lived > Duration::from_secs(2) && idle {
             tray_remove();
@@ -1821,7 +1895,7 @@ impl App {
         }
         let busy = {
             let g = self.m.lock().unwrap();
-            g.replay.is_some() || g.record.is_some()
+            g.replay.is_some() || g.native.is_some() || g.record.is_some()
         };
         if !busy {
             ui_send("min");
@@ -1842,7 +1916,7 @@ impl App {
 
     pub fn replay_running(&self) -> bool {
         let g = self.m.lock().unwrap();
-        g.replay.is_some() || g.replay_pending()
+        g.replay.is_some() || g.native.is_some() || g.replay_pending()
     }
 
     pub fn record_running(&self) -> bool {
