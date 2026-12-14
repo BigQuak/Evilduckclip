@@ -311,6 +311,13 @@ unsafe fn run(
     let old = SelectObject(mem, bmp);
     let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
     let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+    // GPU grab (Desktop Duplication + video processor); falls back to the GDI grab above if it ever fails
+    let mut gpu = if std::env::var("EDC_NOGPU").is_ok() { None } else {
+        match super::gpu::GpuCap::new(rect, w, h) {
+            Ok(g) => { *info.lock().unwrap() = format!("{} H.264 encoder, GPU capture on {}", if enc.hardware { "hardware" } else { "software" }, g.name); Some(g) }
+            Err(m) => { *info.lock().unwrap() = format!("{} H.264 encoder (GDI capture; GPU capture unavailable: {m})", if enc.hardware { "hardware" } else { "software" }); None }
+        }
+    };
     let _ = ready.send(Ok(()));
 
     let step = Duration::from_micros(1_000_000 / s.fps.max(1) as u64);
@@ -323,9 +330,6 @@ unsafe fn run(
         let now = Instant::now();
         if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
         n += 1;
-        if BitBlt(mem, 0, 0, w as i32, h as i32, screen, rect.left, rect.top, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0)).is_err() {
-            continue;
-        }
         let pts = start.elapsed().as_micros() as i64 * 10;
         if enc.asynch {
             if let Err(e) = pump_events(&mut enc, &ring) {
@@ -336,7 +340,22 @@ unsafe fn run(
                 continue; // the encoder is busy: drop this frame
             }
         }
-        bgra_to_nv12(src, w as usize, h as usize, &mut nv12);
+        let mut got_gpu = false;
+        if let Some(g) = gpu.as_mut() {
+            match g.grab(&mut nv12) {
+                Ok(_) => got_gpu = true,
+                Err(m) => {
+                    *info.lock().unwrap() = format!("{} H.264 encoder (GDI capture; GPU capture failed: {m})", if enc.hardware { "hardware" } else { "software" });
+                    gpu = None;
+                }
+            }
+        }
+        if !got_gpu {
+            if BitBlt(mem, 0, 0, w as i32, h as i32, screen, rect.left, rect.top, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0)).is_err() {
+                continue;
+            }
+            bgra_to_nv12(src, w as usize, h as usize, &mut nv12);
+        }
         let sample = match make_sample(&nv12, pts, step.as_micros() as i64 * 10) {
             Ok(s) => s,
             Err(e) => {
