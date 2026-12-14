@@ -242,6 +242,25 @@ try {
     CK "built-in engine: frame grab returns a JPEG" ($b.Length -gt 1000 -and $b[0] -eq 0xFF -and $b[1] -eq 0xD8) ("bytes=" + $b.Length)
     [IO.File]::WriteAllBytes((Join-Path $Out "native_frame.jpg"), $b)
   } catch { CK "built-in engine: frame grab returns a JPEG" $false $_.Exception.Message }
+  # long recording without ffmpeg
+  try {
+    $vroot = Join-Path $env:USERPROFILE "Videos\EvilDuckClip"
+    $vb = @(Get-ChildItem $vroot -Recurse -Filter "Video_*.mp4" -ErrorAction SilentlyContinue).Count
+    [void](Post "/api/record/start"); Start-Sleep 8
+    $stR = Get-St
+    L "native record state: $($stR.record | ConvertTo-Json -Compress) err='$($stR.error)'"
+    CK "built-in engine: recording runs" ($stR.record.running -eq $true) "ffmpeg procs: $(@(Get-Process ffmpeg -ErrorAction SilentlyContinue).Count)"
+    [void](Post "/api/record/stop"); Start-Sleep 3
+    $vf = @(Get-ChildItem $vroot -Recurse -Filter "Video_*.mp4" | Sort-Object LastWriteTime -Descending)
+    CK "built-in engine: recording saved" ($vf.Count -gt $vb) "video files $vb -> $($vf.Count)"
+    if ($vf.Count -gt $vb -and $st.ffmpegPath -and (Test-Path $st.ffmpegPath)) {
+      Copy-Item $vf[0].FullName (Join-Path $Out "native_record.mp4") -ErrorAction SilentlyContinue
+      $d2 = & $st.ffmpegPath -v error -i $vf[0].FullName -f null - 2>&1 | Out-String
+      $bad2 = ($d2 -split "`n" | Where-Object { $_.Trim() -ne "" -and $_ -notmatch "non monotonically increasing dts" }) -join "`n"
+      CK "built-in engine: recording decodes cleanly" ([string]::IsNullOrWhiteSpace($bad2)) $bad2
+      L ("native recording: " + (& (Join-Path (Split-Path $st.ffmpegPath) "ffprobe.exe") -v error -show_entries "format=duration:stream=codec_name,width,height" -of csv=p=0 $vf[0].FullName 2>&1 | Out-String))
+    }
+  } catch { CK "built-in engine: recording" $false $_.Exception.Message }
   $cl2 = Join-Path $data "capture.log"; if (Test-Path $cl2) { Get-Content $cl2 | Where-Object { $_ -match "native engine|built-in decoder" } | ForEach-Object { L $_ } }
   CK "built-in engine: app survives stopping it" ($null -ne (Wait-Api 5))
   $ns | Add-Member -NotePropertyName audioDevice -NotePropertyValue '' -Force
