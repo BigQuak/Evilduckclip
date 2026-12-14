@@ -232,8 +232,8 @@ try {
   [void](Post "/api/replay/stop"); Start-Sleep 3
   try {
     $rel = $nc.FullName.Substring((Join-Path $env:USERPROFILE "Videos\EvilDuckClip").Length + 1)
-    $tok = (Invoke-RestMethod -Uri "$H/api/boot" -Headers @{ "X-GSR" = "1" }).token
-    $fr = Invoke-WebRequest -UseBasicParsing -Uri ("$H/api/frame?at=1&w=640&t=$tok&path=" + [uri]::EscapeDataString($rel))
+    $tok = (Invoke-RestMethod -Uri "http://127.0.0.1:47831/api/boot" -Headers $H).token
+    $fr = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:47831/api/frame?at=1&w=640&t=$tok&path=" + [uri]::EscapeDataString($rel))
     $b = $fr.Content
     CK "built-in engine: frame grab returns a JPEG" ($b.Length -gt 1000 -and $b[0] -eq 0xFF -and $b[1] -eq 0xD8) ("bytes=" + $b.Length)
     [IO.File]::WriteAllBytes((Join-Path $Out "native_frame.jpg"), $b)
