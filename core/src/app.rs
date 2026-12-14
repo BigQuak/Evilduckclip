@@ -615,6 +615,7 @@ impl App {
             bitrate_bps: (mbps * 1e6) as u32,
             seconds: s.replay_seconds as f64,
             audio: !s.audio_device.is_empty(),
+            cursor: s.cursor,
         });
         match e {
             Ok(e) => {
@@ -969,7 +970,9 @@ impl App {
 
     fn snapshot(&self) -> Result<Settings, String> {
         let g = self.m.lock().unwrap();
-        self.ready(&g)?;
+        if !(cfg!(windows) && g.settings.native_engine) {
+            self.ready(&g)?;
+        }
         let mut s = g.settings.clone();
         if g.perf_fps > 0 && s.fps > g.perf_fps {
             s.fps = g.perf_fps;

@@ -7,6 +7,8 @@ pub mod ring;
 #[cfg(windows)]
 pub mod audio_win;
 #[cfg(windows)]
+pub mod cursor_win;
+#[cfg(windows)]
 pub mod gpu;
 #[cfg(windows)]
 pub mod win;
@@ -30,7 +32,7 @@ pub struct Packet {
 pub mod win {
     use super::{Codec, Packet};
     use std::sync::{Arc, Mutex};
-    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: bool }
+    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: bool, pub cursor: bool }
     pub struct Engine { pub w: u32, pub h: u32, pub info: Arc<Mutex<String>>, pub error: Arc<Mutex<String>> }
     impl Engine {
         pub fn start(_s: Settings) -> Result<Engine, String> { Err("the built-in engine is not available on this system yet".into()) }

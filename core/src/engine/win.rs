@@ -19,6 +19,7 @@ pub struct Settings {
     pub bitrate_bps: u32,
     pub seconds: f64,
     pub audio: bool,
+    pub cursor: bool,
 }
 
 pub struct Engine {
@@ -329,6 +330,7 @@ unsafe fn run(
     };
     let _ = ready.send(Ok(()));
 
+    let mut cursor = if s.cursor { super::cursor_win::Cursor::new(screen) } else { None };
     let step = Duration::from_micros(1_000_000 / s.fps.max(1) as u64);
     let start = Instant::now();
     let mut n: u64 = 0;
@@ -364,6 +366,9 @@ unsafe fn run(
                 continue;
             }
             bgra_to_nv12(src, w as usize, h as usize, &mut nv12);
+        }
+        if let Some(c) = cursor.as_mut() {
+            c.draw(&mut nv12, w as usize, h as usize, rect);
         }
         let sample = match make_sample(&nv12, pts, step.as_micros() as i64 * 10) {
             Ok(s) => s,

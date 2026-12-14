@@ -116,11 +116,13 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
         else if s["ffmpeg"].as_bool().unwrap_or(true) { "No working encoder for these settings".to_string() } else { "ffmpeg not found".to_string() };
     ui.set_enc_pretty(ss(&pretty));
     ui.set_detecting(detecting);
-    let canc = s["ffmpeg"].as_bool().unwrap_or(true) && !s["noDdagrab"].as_bool().unwrap_or(false);
+    let native_on = s["windows"].as_bool().unwrap_or(false) && st["nativeEngine"].as_bool().unwrap_or(false);
+    let have_ff = s["ffmpeg"].as_bool().unwrap_or(true) || native_on;
+    let canc = have_ff && (native_on || !s["noDdagrab"].as_bool().unwrap_or(false));
     ui.set_can_capture(canc);
-    let (bt, bb) = if !s["ffmpeg"].as_bool().unwrap_or(true) {
+    let (bt, bb) = if !have_ff {
         if s["installing"].as_bool().unwrap_or(false) { ("Installing ffmpeg... this can take a few minutes (about 80 MB).".to_string(), String::new()) } else { ("ffmpeg is required for recording and was not found.".to_string(), "Install ffmpeg automatically".to_string()) }
-    } else if s["noDdagrab"].as_bool().unwrap_or(false) {
+    } else if s["noDdagrab"].as_bool().unwrap_or(false) && !native_on {
         ("Your ffmpeg is too old for screen capture (version 6.1 or newer is needed).".to_string(), if s["installing"].as_bool().unwrap_or(false) { String::new() } else { "Install a newer ffmpeg".to_string() })
     } else if !s_of(&s["notice"]).is_empty() { (s_of(&s["notice"]), String::new()) }
     else if s["hotkeyBad"].as_array().map(|a| !a.is_empty()).unwrap_or(false) {
