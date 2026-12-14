@@ -230,6 +230,10 @@ try {
     }
   }
   [void](Post "/api/replay/stop"); Start-Sleep 3
+  $ssBefore = @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter "Screenshot_*.png").Count
+  $r = Post "/api/screenshot"; Start-Sleep 3
+  $ssAfter = @(Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter "Screenshot_*.png").Count
+  CK "built-in engine: screenshot without ffmpeg" ($ssAfter -gt $ssBefore) "png files $ssBefore -> $ssAfter $($r | ConvertTo-Json -Compress)"
   try {
     $rel = $nc.FullName.Substring((Join-Path $env:USERPROFILE "Videos\EvilDuckClip").Length + 1)
     $tok = (Invoke-RestMethod -Uri "http://127.0.0.1:47831/api/boot" -Headers $H).token

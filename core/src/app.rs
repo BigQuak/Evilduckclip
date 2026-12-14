@@ -1492,6 +1492,13 @@ impl App {
         let s = self.snapshot()?;
         let dir = self.out_dir(&s)?;
         let out = dir.join(format!("{}.png", local_fmt(SystemTime::now(), "Screenshot_%Y-%m-%d_%H-%M-%S"))).to_string_lossy().to_string();
+        #[cfg(windows)]
+        let (msg, ok) = if s.native_engine {
+            match crate::engine::win::screenshot_png(s.monitor.max(0) as usize, s.cursor, Path::new(&out)) { Ok(()) => (String::new(), true), Err(e) => (e, false) }
+        } else {
+            self.grab_screenshot(&s, &out)
+        };
+        #[cfg(not(windows))]
         let (msg, ok) = self.grab_screenshot(&s, &out);
         if !ok {
             self.set_err(&format!("screenshot: {}", msg.trim()));

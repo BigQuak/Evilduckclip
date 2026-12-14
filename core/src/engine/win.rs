@@ -401,3 +401,51 @@ unsafe fn run(
     let _ = MFShutdown();
     result
 }
+
+/// One screenshot of a monitor as a PNG (GDI grab, optional mouse pointer). No ffmpeg involved.
+pub fn screenshot_png(monitor: usize, cursor: bool, out: &std::path::Path) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let rect = monitor_rect(monitor).ok_or("no display found")?;
+        let (w, h) = ((rect.right - rect.left) as usize, (rect.bottom - rect.top) as usize);
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(screen);
+        let mut bmi = BITMAPINFO::default();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = w as i32;
+        bmi.bmiHeader.biHeight = -(h as i32);
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let bmp = CreateDIBSection(mem, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).map_err(hr)?;
+        let old = SelectObject(mem, bmp);
+        let ok = BitBlt(mem, 0, 0, w as i32, h as i32, screen, rect.left, rect.top, ROP_CODE(SRCCOPY.0 | CAPTUREBLT.0)).is_ok();
+        if ok && cursor {
+            let mut ci = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+            if GetCursorInfo(&mut ci).is_ok() && ci.flags.0 & 1 != 0 {
+                let mut ii = ICONINFO::default();
+                if GetIconInfo(ci.hCursor, &mut ii).is_ok() {
+                    let _ = DrawIconEx(mem, ci.ptScreenPos.x - ii.xHotspot as i32 - rect.left, ci.ptScreenPos.y - ii.yHotspot as i32 - rect.top, ci.hCursor, 0, 0, 0, None, DI_NORMAL);
+                    if !ii.hbmMask.is_invalid() { let _ = DeleteObject(ii.hbmMask); }
+                    if !ii.hbmColor.is_invalid() { let _ = DeleteObject(ii.hbmColor); }
+                }
+            }
+        }
+        let src = std::slice::from_raw_parts(bits as *const u8, w * h * 4);
+        let mut rgb = Vec::with_capacity(w * h * 3);
+        for p in src.chunks_exact(4) { rgb.extend_from_slice(&[p[2], p[1], p[0]]); }
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        if !ok { return Err("the screen could not be captured".into()); }
+        let tmp = out.with_extension("png.part");
+        let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        enc.write_header().and_then(|mut wr| wr.write_image_data(&rgb)).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, out).map_err(|e| e.to_string())
+    }
+}
