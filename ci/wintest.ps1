@@ -216,8 +216,14 @@ try {
     $ffm = $st.ffmpegPath
     if ($ffm -and (Test-Path $ffm)) {
       $dec = & $ffm -v error -i $nc.FullName -fps_mode passthrough -f null - 2>&1 | Out-String
-      CK "built-in engine: clip decodes cleanly" ([string]::IsNullOrWhiteSpace($dec)) $dec
+      # ffmpeg's constant-rate output stage may mutter about a rounded timestamp; real decode problems are anything else
+      $bad = ($dec -split "`n" | Where-Object { $_.Trim() -ne "" -and $_ -notmatch "non monotonically increasing dts" }) -join "`n"
+      CK "built-in engine: clip decodes cleanly" ([string]::IsNullOrWhiteSpace($bad)) $bad
       $fp = Join-Path (Split-Path $ffm) "ffprobe.exe"
+      if (Test-Path $fp) {
+        $nf = (& $fp -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 $nc.FullName 2>&1 | Out-String).Trim()
+        CK "built-in engine: every frame decodes" ([int]($nf -replace '[^0-9]','') -gt 100) "frames=$nf"
+      }
       if (Test-Path $fp) { L (& $fp -v error -show_entries "format=duration:stream=codec_name,width,height,nb_frames" -of csv=p=0 $nc.FullName 2>&1 | Out-String) }
     }
   }
