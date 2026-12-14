@@ -125,24 +125,25 @@ pub fn write(path: &std::path::Path, codec: Codec, w: u32, h: u32, pk: &[Packet]
         }
         samples.push(s);
     }
-    let ts: u32 = 90000;
     let t0 = pk[0].pts_us;
-    let raw90: Vec<u64> = pk.iter().map(|p| ((p.pts_us - t0) as i128 * ts as i128 / 1_000_000) as u64).collect();
     // jittery capture times make players and ffmpeg disagree about the frame rate, so snap every frame to a regular grid
-    // (the typical frame spacing) and never let two frames share a slot
-    let mut gaps: Vec<u64> = raw90.windows(2).map(|w| w[1].saturating_sub(w[0])).filter(|&g| g > 0).collect();
+    // of a whole number of frames per second (the typical spacing) and never let two frames share a slot
+    let raw: Vec<i64> = pk.iter().map(|p| p.pts_us - t0).collect();
+    let mut gaps: Vec<i64> = raw.windows(2).map(|w| w[1] - w[0]).filter(|&g| g > 0).collect();
     gaps.sort_unstable();
-    let grid = gaps.get(gaps.len() / 2).copied().unwrap_or(1500).clamp(300, 9000);
-    let mut slots: Vec<u64> = Vec::with_capacity(raw90.len());
-    for (i, &t) in raw90.iter().enumerate() {
-        let mut k = (t + grid / 2) / grid;
+    let med = gaps.get(gaps.len() / 2).copied().unwrap_or(33_333).max(1) as f64;
+    let fps_i = (1e6 / med).round().clamp(5.0, 240.0) as i64;
+    let ts: u32 = (fps_i * 1000) as u32; // one frame slot = 1000 ticks
+    let mut slots: Vec<u64> = Vec::with_capacity(raw.len());
+    for (i, &t) in raw.iter().enumerate() {
+        let mut k = ((t as f64 * fps_i as f64 / 1e6).round()).max(0.0) as u64;
         if i > 0 && k <= slots[i - 1] { k = slots[i - 1] + 1; }
         slots.push(k);
     }
-    let pts90 = |i: usize| slots[i] * grid;
+    let pts90 = |i: usize| slots[i] * 1000;
     let mut deltas = Vec::with_capacity(pk.len());
     for i in 0..pk.len() {
-        let d = if i + 1 < pk.len() { pts90(i + 1) - pts90(i) } else { grid };
+        let d = if i + 1 < pk.len() { pts90(i + 1) - pts90(i) } else { 1000 };
         deltas.push(d.max(1) as u32);
     }
     let dur: u64 = deltas.iter().map(|&d| d as u64).sum();
