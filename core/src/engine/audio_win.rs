@@ -46,7 +46,7 @@ pub fn start(ring: Arc<AudioRing>, stop: Arc<AtomicBool>, t0: Instant, status: A
 }
 
 unsafe fn encoder() -> Result<IMFTransform, String> {
-    let t: IMFTransform = CoCreateInstance(&CLSID_AACMFTEncoder, None, CLSCTX_INPROC_SERVER).map_err(hr)?;
+    let t: IMFTransform = CoCreateInstance(&AACMFTEncoder, None, CLSCTX_INPROC_SERVER).map_err(hr)?;
     let o = MFCreateMediaType().map_err(hr)?;
     o.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(hr)?;
     o.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).map_err(hr)?;
