@@ -18,8 +18,12 @@ pub struct Settings {
     pub fps: u32,
     pub bitrate_bps: u32,
     pub seconds: f64,
-    pub audio: bool,
+    /// 0 = none, 1 = desktop sound, 2 = microphone, 3 = both
+    pub audio: u8,
     pub cursor: bool,
+    pub hevc: bool,
+    /// capture only this area of the screen (x, y, w, h in virtual-screen pixels) instead of a whole monitor
+    pub region: Option<(i32, i32, i32, i32)>,
     /// long recording: every packet is also streamed into this recorder (the RAM ring then only keeps a few seconds)
     pub record: Option<Arc<Mutex<Option<super::rec::Recorder>>>>,
 }
@@ -34,11 +38,15 @@ pub struct Engine {
     pub frames: Arc<AtomicI64>,
     pub audio: Option<Arc<super::audio_win::AudioRing>>,
     done: Arc<AtomicBool>,
+    hevc: bool,
 }
 
 impl Engine {
     pub fn start(s: Settings) -> Result<Engine, String> {
-        let rect = monitor_rect(s.monitor).ok_or("no display found")?;
+        let rect = match s.region {
+            Some((x, y, w, h)) if w >= 64 && h >= 64 => RECT { left: x, top: y, right: x + w, bottom: y + h },
+            _ => monitor_rect(s.monitor).ok_or("no display found")?,
+        };
         let w = ((rect.right - rect.left) as u32) & !1;
         let h = ((rect.bottom - rect.top) as u32) & !1;
         let e = Engine {
@@ -53,14 +61,16 @@ impl Engine {
             info: Arc::new(Mutex::new(String::new())),
             error: Arc::new(Mutex::new(String::new())),
             frames: Arc::new(AtomicI64::new(0)),
-            audio: if s.audio { Some(Arc::new(super::audio_win::AudioRing::new(s.seconds))) } else { None },
+            audio: if s.audio != 0 { Some(Arc::new(super::audio_win::AudioRing::new(s.seconds))) } else { None },
             done: Arc::new(AtomicBool::new(false)),
+            hevc: s.hevc,
         };
         if let (Some(a), Some(rec)) = (&e.audio, s.record.clone()) {
             if let Some(x) = rec.lock().unwrap().as_mut() { x.set_audio(super::audio_win::RATE, 2, vec![0x11, 0x90]); }
             *a.sink.lock().unwrap() = Some(Box::new(move |pts, d| { if let Some(x) = rec.lock().unwrap().as_mut() { x.push_audio(pts, d); } }));
         }
         let t0 = Instant::now();
+        let s_audio = s.audio;
         let (stop, ring, info, err, frames, done) = (e.stop.clone(), e.ring.clone(), e.info.clone(), e.error.clone(), e.frames.clone(), e.done.clone());
         let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::Builder::new()
@@ -74,7 +84,7 @@ impl Engine {
                 done.store(true, Ordering::SeqCst);
             })
             .map_err(|e| e.to_string())?;
-        if let Some(a) = &e.audio { super::audio_win::start(a.clone(), e.stop.clone(), t0, e.info.clone()); }
+        if let Some(a) = &e.audio { super::audio_win::start(a.clone(), e.stop.clone(), t0, e.info.clone(), s_audio); }
         match rx.recv_timeout(Duration::from_secs(20)) {
             Ok(Ok(())) => Ok(e),
             Ok(Err(m)) => Err(m),
@@ -109,7 +119,7 @@ impl Engine {
         self.audio.as_ref().and_then(|a| a.track())
     }
     pub fn codec(&self) -> Codec {
-        Codec::H264
+        if self.hevc { Codec::Hevc } else { Codec::H264 }
     }
 }
 
@@ -162,7 +172,7 @@ fn hr(e: windows::core::Error) -> String {
     format!("{} (0x{:08X})", e.message(), e.code().0 as u32)
 }
 
-unsafe fn media_type(subtype: GUID, w: u32, h: u32, fps: u32, bitrate: Option<u32>) -> Result<IMFMediaType, String> {
+unsafe fn media_type(subtype: GUID, w: u32, h: u32, fps: u32, bitrate: Option<u32>, hevc: bool) -> Result<IMFMediaType, String> {
     let mt = MFCreateMediaType().map_err(hr)?;
     mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(hr)?;
     mt.SetGUID(&MF_MT_SUBTYPE, &subtype).map_err(hr)?;
@@ -172,7 +182,7 @@ unsafe fn media_type(subtype: GUID, w: u32, h: u32, fps: u32, bitrate: Option<u3
     mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).map_err(hr)?;
     if let Some(b) = bitrate {
         mt.SetUINT32(&MF_MT_AVG_BITRATE, b).map_err(hr)?;
-        mt.SetUINT32(&MF_MT_MPEG2_PROFILE, 100).map_err(hr)?; // High
+        if !hevc { mt.SetUINT32(&MF_MT_MPEG2_PROFILE, 100).map_err(hr)?; } // H.264 High
         mt.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, fps).map_err(hr)?; // one keyframe per second
     }
     Ok(mt)
@@ -189,12 +199,13 @@ struct Enc {
     last_pts: i64,
     bumped: u64,
     fifo: std::collections::VecDeque<i64>,
+    hevc: bool,
 }
 
-unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, String> {
+unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool) -> Result<Enc, String> {
     let mut last = String::from("no H.264 encoder found");
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
-    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+    let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 } };
     for (hardware, flags) in [
         (true, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER),
         (false, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER),
@@ -207,7 +218,7 @@ unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, St
         let acts: Vec<Option<IMFActivate>> = (0..n as usize).map(|i| (*arr.add(i)).clone()).collect();
         CoTaskMemFree(Some(arr as *const _));
         for a in acts.into_iter().flatten() {
-            match try_open(&a, hardware, w, h, fps, bitrate) {
+            match try_open(&a, hardware, w, h, fps, bitrate, hevc) {
                 Ok(e) => return Ok(e),
                 Err(m) => last = m,
             }
@@ -216,16 +227,16 @@ unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, St
     Err(last)
 }
 
-unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Enc, String> {
+unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool) -> Result<Enc, String> {
     let t: IMFTransform = a.ActivateObject().map_err(hr)?;
     let attrs = t.GetAttributes().map_err(hr)?;
     let asynch = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 1;
     if asynch {
         attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(hr)?;
     }
-    let out_t = media_type(MFVideoFormat_H264, w, h, fps, Some(bitrate))?;
+    let out_t = media_type(if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 }, w, h, fps, Some(bitrate), hevc)?;
     t.SetOutputType(0, &out_t, 0).map_err(hr)?;
-    let in_t = media_type(MFVideoFormat_NV12, w, h, fps, None)?;
+    let in_t = media_type(MFVideoFormat_NV12, w, h, fps, None, false)?;
     t.SetInputType(0, &in_t, 0).map_err(hr)?;
     let _ = t.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
     t.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(hr)?;
@@ -233,7 +244,7 @@ unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bi
     let info = t.GetOutputStreamInfo(0).map_err(hr)?;
     let provides = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
     let events = if asynch { t.cast::<IMFMediaEventGenerator>().ok() } else { None };
-    Ok(Enc { t, asynch, hardware, provides, out_size: info.cbSize.max(1 << 20), events, need_input: 0, last_pts: i64::MIN / 2, bumped: 0, fifo: Default::default() })
+    Ok(Enc { t, asynch, hardware, provides, out_size: info.cbSize.max(1 << 20), events, need_input: 0, last_pts: i64::MIN / 2, bumped: 0, fifo: Default::default(), hevc })
 }
 
 unsafe fn make_sample(data: &[u8], pts_100ns: i64, dur_100ns: i64) -> Result<IMFSample, String> {
@@ -283,7 +294,7 @@ unsafe fn drain(e: &mut Enc, ring: &Mutex<Ring>) -> Result<(), String> {
                 }
                 e.last_pts = pts;
                 let key = s.GetUINT32(&MFSampleExtension_CleanPoint).map(|v| v == 1).unwrap_or(false)
-                    || super::mp4::nals(&data).iter().any(|n| !n.is_empty() && n[0] & 0x1f == 5);
+                    || super::mp4::nals(&data).iter().any(|n| !n.is_empty() && if e.hevc { (16..=21).contains(&((n[0] >> 1) & 0x3f)) } else { n[0] & 0x1f == 5 });
                 ring.lock().unwrap().push(Packet { data, pts_us: pts, key });
             }
             Err(er) if er.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
@@ -325,7 +336,7 @@ unsafe fn run(
 ) -> Result<(), String> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(hr)?;
-    let mut enc = open_encoder(w, h, s.fps, s.bitrate_bps)?;
+    let mut enc = open_encoder(w, h, s.fps, s.bitrate_bps, s.hevc).map_err(|e| if s.hevc { format!("no H.265 encoder is available on this PC ({e}); pick H.264 in the settings") } else { e })?;
     *info.lock().unwrap() = format!("{} H.264 encoder", if enc.hardware { "hardware" } else { "software" });
 
     // GDI capture surface
@@ -344,7 +355,7 @@ unsafe fn run(
     let src = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
     let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
     // GPU grab (Desktop Duplication + video processor); falls back to the GDI grab above if it ever fails
-    let mut gpu = if std::env::var("EDC_NOGPU").is_ok() { None } else {
+    let mut gpu = if std::env::var("EDC_NOGPU").is_ok() || s.region.is_some() { None } else {
         match super::gpu::GpuCap::new(rect, w, h) {
             Ok(g) => { *info.lock().unwrap() = format!("{} H.264 encoder, GPU capture on {}", if enc.hardware { "hardware" } else { "software" }, g.name); Some(g) }
             Err(m) => { *info.lock().unwrap() = format!("{} H.264 encoder (GDI capture; GPU capture unavailable: {m})", if enc.hardware { "hardware" } else { "software" }); None }

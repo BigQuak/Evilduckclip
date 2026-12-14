@@ -39,9 +39,9 @@ impl AudioRing {
 
 fn hr(e: windows::core::Error) -> String { format!("{} (0x{:08X})", e.message(), e.code().0 as u32) }
 
-pub fn start(ring: Arc<AudioRing>, stop: Arc<AtomicBool>, t0: Instant, status: Arc<Mutex<String>>) {
+pub fn start(ring: Arc<AudioRing>, stop: Arc<AtomicBool>, t0: Instant, status: Arc<Mutex<String>>, mode: u8) {
     let _ = std::thread::Builder::new().name("native-audio".into()).spawn(move || {
-        if let Err(m) = unsafe { run(&ring, &stop, t0) } {
+        if let Err(m) = unsafe { run(&ring, &stop, t0, mode) } {
             let mut s = status.lock().unwrap();
             *s = format!("{} (no sound: {})", *s, m);
         }
@@ -116,67 +116,86 @@ unsafe fn feed(t: &IMFTransform, pcm: &[u8], out_size: u32, ring: &AudioRing, fr
     }
 }
 
-unsafe fn run(ring: &AudioRing, stop: &AtomicBool, t0: Instant) -> Result<(), String> {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    let enumr: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(hr)?;
-    let dev = enumr.GetDefaultAudioEndpoint(eRender, eConsole).map_err(hr)?;
-    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).map_err(hr)?;
-    let fmt = WAVEFORMATEX {
-        wFormatTag: 1, // WAVE_FORMAT_PCM
-        nChannels: CH,
-        nSamplesPerSec: RATE,
-        nAvgBytesPerSec: RATE * CH as u32 * 2,
-        nBlockAlign: CH * 2,
-        wBitsPerSample: 16,
-        cbSize: 0,
-    };
-    client
-        .Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 2_000_000, 0, &fmt, None)
-        .map_err(hr)?;
-    let cap: IAudioCaptureClient = client.GetService().map_err(hr)?;
-    let enc = encoder()?;
-    let out_size = enc.GetOutputStreamInfo(0).map(|i| i.cbSize).unwrap_or(8192);
-    client.Start().map_err(hr)?;
+struct Src {
+    client: IAudioClient,
+    cap: IAudioCaptureClient,
+    pcm: Vec<i16>, // interleaved stereo, aligned to the engine clock (silence is inserted when the device sends nothing)
+    total: i64,    // frames this source has produced so far, including inserted silence
+}
 
-    let frame_bytes = CH as usize * 2;
-    let chunk = 1024 * frame_bytes;
-    let mut pcm: Vec<u8> = Vec::with_capacity(chunk * 4);
-    let mut frames_in: i64 = 0; // PCM frames handed to the encoder so far
-    let mut aac_no: i64 = 0;
-    let started = Instant::now();
-    let lead = t0.elapsed(); // the encoder's first frame is time zero of the engine clock only if we start when t0 does
-    let _ = lead;
-    while !stop.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(10));
+unsafe fn open_src(enumr: &IMMDeviceEnumerator, mic: bool) -> Result<Src, String> {
+    let dev = enumr.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole).map_err(hr)?;
+    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None).map_err(hr)?;
+    let fmt = WAVEFORMATEX { wFormatTag: 1, nChannels: CH, nSamplesPerSec: RATE, nAvgBytesPerSec: RATE * CH as u32 * 2, nBlockAlign: CH * 2, wBitsPerSample: 16, cbSize: 0 };
+    let flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | if mic { 0 } else { AUDCLNT_STREAMFLAGS_LOOPBACK };
+    client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &fmt, None).map_err(hr)?;
+    let cap: IAudioCaptureClient = client.GetService().map_err(hr)?;
+    client.Start().map_err(hr)?;
+    Ok(Src { client, cap, pcm: Vec::new(), total: 0 })
+}
+
+impl Src {
+    unsafe fn pull(&mut self, t0: Instant) -> Result<(), String> {
         loop {
-            let n = cap.GetNextPacketSize().map_err(hr)?;
+            let n = self.cap.GetNextPacketSize().map_err(hr)?;
             if n == 0 { break; }
             let mut p: *mut u8 = std::ptr::null_mut();
             let mut nf = 0u32;
             let mut flags = 0u32;
-            cap.GetBuffer(&mut p, &mut nf, &mut flags, None, None).map_err(hr)?;
-            let bytes = nf as usize * frame_bytes;
+            self.cap.GetBuffer(&mut p, &mut nf, &mut flags, None, None).map_err(hr)?;
+            let samples = nf as usize * CH as usize;
             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || p.is_null() {
-                pcm.resize(pcm.len() + bytes, 0);
+                self.pcm.resize(self.pcm.len() + samples, 0);
             } else {
-                pcm.extend_from_slice(std::slice::from_raw_parts(p, bytes));
+                let sl = std::slice::from_raw_parts(p as *const i16, samples);
+                self.pcm.extend_from_slice(sl);
             }
-            cap.ReleaseBuffer(nf).map_err(hr)?;
+            self.total += nf as i64;
+            self.cap.ReleaseBuffer(nf).map_err(hr)?;
         }
-        // keep the audio clock on the wall clock: while the PC is silent loopback sends nothing, so insert silence
-        let want = (t0.elapsed().as_micros() as i64 * RATE as i64 / 1_000_000) as i64;
-        let have = frames_in + (pcm.len() / frame_bytes) as i64;
-        if want - have > (RATE / 20) as i64 {
-            pcm.resize(pcm.len() + (want - have) as usize * frame_bytes, 0);
+        // keep this source on the wall clock: loopback sends nothing while the PC is silent
+        let want = t0.elapsed().as_micros() as i64 * RATE as i64 / 1_000_000;
+        if want - self.total > (RATE / 20) as i64 {
+            let miss = (want - self.total) as usize;
+            self.pcm.resize(self.pcm.len() + miss * CH as usize, 0);
+            self.total += miss as i64;
         }
-        while pcm.len() >= chunk {
-            let rest = pcm.split_off(chunk);
-            let part = std::mem::replace(&mut pcm, rest);
-            feed(&enc, &part, out_size, ring, &mut aac_no)?;
-            frames_in += 1024;
+        Ok(())
+    }
+}
+
+/// mode: 1 = desktop sound, 2 = microphone, 3 = both mixed
+unsafe fn run(ring: &AudioRing, stop: &AtomicBool, t0: Instant, mode: u8) -> Result<(), String> {
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let enumr: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(hr)?;
+    let mut srcs: Vec<Src> = vec![];
+    if mode & 1 != 0 { srcs.push(open_src(&enumr, false)?); }
+    if mode & 2 != 0 {
+        match open_src(&enumr, true) {
+            Ok(s) => srcs.push(s),
+            Err(e) if !srcs.is_empty() => { let _ = e; } // no microphone: carry on with the desktop sound
+            Err(e) => return Err(e),
         }
     }
-    let _ = started;
-    let _ = client.Stop();
+    let enc = encoder()?;
+    let out_size = enc.GetOutputStreamInfo(0).map(|i| i.cbSize).unwrap_or(8192);
+    let chunk_samples = 1024 * CH as usize;
+    let mut aac_no: i64 = 0;
+    while !stop.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(10));
+        for s in srcs.iter_mut() { s.pull(t0)?; }
+        loop {
+            let ready = srcs.iter().map(|s| s.pcm.len()).min().unwrap_or(0);
+            if ready < chunk_samples { break; }
+            let mut mix = vec![0i32; chunk_samples];
+            for s in srcs.iter_mut() {
+                for (m, v) in mix.iter_mut().zip(s.pcm.drain(..chunk_samples)) { *m += v as i32; }
+            }
+            let mut bytes = Vec::with_capacity(chunk_samples * 2);
+            for m in mix { bytes.extend_from_slice(&(m.clamp(-32768, 32767) as i16).to_le_bytes()); }
+            feed(&enc, &bytes, out_size, ring, &mut aac_no)?;
+        }
+    }
+    for s in &srcs { let _ = s.client.Stop(); }
     Ok(())
 }

@@ -615,8 +615,10 @@ impl App {
             fps: s.fps.clamp(15, 120) as u32,
             bitrate_bps: (mbps * 1e6) as u32,
             seconds: s.replay_seconds as f64,
-            audio: !s.audio_device.is_empty(),
+            audio: native_audio_mode(&s.audio_device),
             cursor: s.cursor,
+            hevc: s.codec == "hevc",
+            region: self.native_region(s),
             record: None,
         });
         match e {
@@ -1194,6 +1196,30 @@ impl App {
         }
     }
 
+    /// "Game window only": the area of the window in front, cut to the monitor it is on (None = whole monitor).
+    fn native_region(&self, s: &Settings) -> Option<(i32, i32, i32, i32)> {
+        #[cfg(windows)]
+        {
+            if s.capture != "game" {
+                return None;
+            }
+            let (gx, gy, gw, gh) = self.game_region()?;
+            let mons = monitor_rects();
+            let m = mons.get(crate::plat::monitor_index_at(gx + gw / 2, gy + gh / 2))?;
+            let x0 = gx.max(m[0]);
+            let y0 = gy.max(m[1]);
+            let x1 = (gx + gw).min(m[0] + m[2]);
+            let y1 = (gy + gh).min(m[1] + m[3]);
+            let (w, h) = ((x1 - x0) & !1, (y1 - y0) & !1);
+            if w >= 64 && h >= 64 { Some((x0, y0, w, h)) } else { None }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = s;
+            None
+        }
+    }
+
     fn start_native_record(&self, s: &Settings) -> Result<(), String> {
         if self.m.lock().unwrap().native_rec.is_some() {
             return Err("already recording".into());
@@ -1208,8 +1234,10 @@ impl App {
             fps: s.fps.clamp(15, 120) as u32,
             bitrate_bps: (mbps * 1e6) as u32,
             seconds: 4.0,
-            audio: !s.audio_device.is_empty(),
+            audio: native_audio_mode(&s.audio_device),
             cursor: s.cursor,
+            hevc: s.codec == "hevc",
+            region: self.native_region(s),
             record: Some(rec.clone()),
         });
         match e {
@@ -1632,7 +1660,7 @@ impl App {
         let native = self.m.lock().unwrap().settings.native_engine;
         #[cfg(not(windows))]
         let native = false;
-        let list = if native { vec!["Desktop sound (what you hear)".to_string()] } else if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
+        let list = if native { vec!["Desktop sound (what you hear)".to_string(), "Microphone".to_string(), "Desktop sound + microphone".to_string()] } else if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
         let mut g = self.m.lock().unwrap();
         g.audio_cache = Some(list.clone());
         g.audio_at = Instant::now();
@@ -2201,6 +2229,12 @@ impl Drop for RmDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+/// 0 = no sound, 1 = desktop sound, 2 = microphone, 3 = both (from the audio device name chosen in the settings)
+fn native_audio_mode(name: &str) -> u8 {
+    let n = name.to_lowercase();
+    if n.is_empty() { 0 } else if n.contains('+') || n.contains("both") { 3 } else if n.contains("micro") { 2 } else { 1 }
+}
+
 pub struct NativeRec {
     pub eng: Arc<crate::engine::win::Engine>,
     pub rec: Arc<Mutex<Option<crate::engine::rec::Recorder>>>,

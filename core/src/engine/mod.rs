@@ -36,7 +36,7 @@ pub struct Packet {
 pub mod win {
     use super::{Codec, Packet};
     use std::sync::{Arc, Mutex};
-    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: bool, pub cursor: bool, pub record: Option<std::sync::Arc<Mutex<Option<crate::engine::rec::Recorder>>>> }
+    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: u8, pub cursor: bool, pub hevc: bool, pub region: Option<(i32, i32, i32, i32)>, pub record: Option<std::sync::Arc<Mutex<Option<crate::engine::rec::Recorder>>>> }
     pub struct Engine { pub w: u32, pub h: u32, pub info: Arc<Mutex<String>>, pub error: Arc<Mutex<String>> }
     pub fn display_size(_m: usize) -> Option<(u32, u32)> { None }
     impl Engine {
