@@ -1,9 +1,7 @@
 //! Video frame grabbing with Windows' own Media Foundation decoders (no ffmpeg): thumbnails, the clip editor preview.
-use windows::core::{Interface, GUID, PCWSTR};
+use windows::core::{GUID, PCWSTR, PROPVARIANT};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-use windows::Win32::System::Variant::VT_I8;
 
 fn hr(e: windows::core::Error) -> String { format!("{} (0x{:08X})", e.message(), e.code().0 as u32) }
 
@@ -37,9 +35,7 @@ unsafe fn grab(path: &std::path::Path, at: f64, max_w: u32) -> Result<Vec<u8>, S
     let (w, h) = ((fs >> 32) as usize, (fs & 0xffff_ffff) as usize);
     let stride = cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|v| v as i32).unwrap_or((w * 4) as i32);
     if at > 0.05 {
-        let mut pv = PROPVARIANT::default();
-        (*pv.Anonymous.Anonymous).vt = VT_I8;
-        (*pv.Anonymous.Anonymous).Anonymous.hVal = (at * 1e7) as i64;
+        let pv = PROPVARIANT::from((at * 1e7) as i64);
         rd.SetCurrentPosition(&GUID::zeroed(), &pv).map_err(hr)?;
     }
     let target = (at * 1e7) as i64;
