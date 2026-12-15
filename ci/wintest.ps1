@@ -260,6 +260,20 @@ try {
     $i = 0; foreach ($o in $old) { Copy-Item $o.FullName (Join-Path $Out ("ffmpeg_made_$i.mp4")); $i++ }
     L ("kept ffmpeg-made clips: " + (($old | ForEach-Object { $_.Name }) -join ", "))
   } catch { L "could not keep ffmpeg clips: $($_.Exception.Message)" }
+  # Windows decoder on a file written by ffmpeg (ffmpeg fallback switched off for this call)
+  try {
+    $fm = Join-Path $Out "ffmpeg_made_1.mp4"
+    if (Test-Path $fm) {
+      $rel2 = (Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter "*.mp4" | Sort-Object LastWriteTime | Where-Object { $_.Length -eq (Get-Item $fm).Length } | Select-Object -First 1)
+      if ($rel2) {
+        $r2 = $rel2.FullName.Substring((Join-Path $env:USERPROFILE "Videos\EvilDuckClip").Length + 1)
+        try {
+          $fr2 = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:47831/api/frame?at=1&w=640&nof=1&t=$tok&path=" + [uri]::EscapeDataString($r2))
+          CK "built-in decoder reads ffmpeg-made clips" ($fr2.Content.Length -gt 1000) ("bytes=" + $fr2.Content.Length)
+        } catch { CK "built-in decoder reads ffmpeg-made clips" $false $_.Exception.Message }
+      }
+    }
+  } catch { L "ffmpeg-clip decode check skipped: $($_.Exception.Message)" }
   # long recording without ffmpeg
   try {
     $vroot = Join-Path $env:USERPROFILE "Videos\EvilDuckClip"

@@ -1793,7 +1793,7 @@ impl App {
     }
 
     /// One decoded picture of a clip as a JPEG: Windows' own decoders first, ffmpeg (if installed) as the fallback.
-    pub fn frame_jpeg(&self, full: &Path, at: f64, w: u32) -> Option<Vec<u8>> {
+    pub fn frame_jpeg(&self, full: &Path, at: f64, w: u32, allow_ffmpeg: bool) -> Option<Vec<u8>> {
         #[cfg(windows)]
         {
             match crate::engine::decode_win::frame_jpeg(full, at, w) {
@@ -1812,7 +1812,7 @@ impl App {
                 }
             }
         }
-        let ff = self.ffmpeg();
+        let ff = if allow_ffmpeg { self.ffmpeg() } else { String::new() };
         if ff.is_empty() {
             return None;
         }
@@ -1848,7 +1848,7 @@ impl App {
             // our own decoding path (no ffmpeg needed on Windows)
             let dur = self.clip_duration(&full).unwrap_or(0.0);
             let at = if dur > 2.0 { 1.0 } else { 0.0 };
-            if let Some(b) = self.frame_jpeg(&full, at, 360) {
+            if let Some(b) = self.frame_jpeg(&full, at, 360, true) {
                 if fs::write(&out, b).is_ok() {
                     return Some(out);
                 }

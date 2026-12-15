@@ -269,7 +269,7 @@ fn handle(mut s: TcpStream) {
         "/api/frame" => {
             let w = q("w").parse::<u32>().unwrap_or(960).clamp(64, 1920);
             let at = q("at").parse::<f64>().unwrap_or(0.0);
-            match a.clip_path(&q("path")).filter(|_| q("t") == a.token).and_then(|f| a.frame_jpeg(&f, at, w)) {
+            match a.clip_path(&q("path")).filter(|_| q("t") == a.token).and_then(|f| a.frame_jpeg(&f, at, w, q("nof") != "1")) {
                 Some(b) => send(&mut s, 200, "image/jpeg", &[("Cache-Control", "no-store".into())], &b),
                 None => text_resp(&mut s, 404, "404 page not found"),
             }

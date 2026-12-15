@@ -226,7 +226,8 @@ pub fn trim_ex(src: &std::path::Path, dst: &std::path::Path, start: f64, end: f6
                     let mut ct = vec![]; let mut r: Vec<(u32, i32)> = vec![];
                     for &c in &o.cts { match r.last_mut() { Some(e) if e.1 == c => e.0 += 1, _ => r.push((1, c)) } }
                     ct.extend(be32(r.len() as u32)); for (c, v) in &r { ct.extend(be32(*c)); ct.extend((*v as u32).to_be_bytes()); }
-                    stbl.push(fullbox(b"ctts", 1, 0, &ct));
+                    // version 0 (unsigned) when possible: it is the only kind some readers, like Media Foundation, accept
+                    stbl.push(fullbox(b"ctts", if o.cts.iter().any(|&c| c < 0) { 1 } else { 0 }, 0, &ct));
                 }
             }
             stbl.push(fullbox(b"stsc", 0, 0, &[&be32(1)[..], &be32(1)[..], &be32(n)[..], &be32(1)[..]].concat()));
