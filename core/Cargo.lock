@@ -976,6 +976,7 @@ dependencies = [
  "evilduckclip-gui",
  "jpeg-encoder",
  "libc",
+ "libloading",
  "pkg-config",
  "png 0.17.16",
  "serde",

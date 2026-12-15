@@ -116,7 +116,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
         else if s["ffmpeg"].as_bool().unwrap_or(true) { "No working encoder for these settings".to_string() } else { "ffmpeg not found".to_string() };
     ui.set_enc_pretty(ss(&pretty));
     ui.set_detecting(detecting);
-    let native_on = s["windows"].as_bool().unwrap_or(false) && st["nativeEngine"].as_bool().unwrap_or(false);
+    let native_on = st["nativeEngine"].as_bool().unwrap_or(false);
     let have_ff = s["ffmpeg"].as_bool().unwrap_or(true) || native_on;
     let canc = have_ff && (native_on || !s["noDdagrab"].as_bool().unwrap_or(false));
     ui.set_can_capture(canc);
@@ -205,7 +205,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
     ui.set_cursor(st["cursor"].as_bool().unwrap_or(true));
     ui.set_show_light(s["wayland"].as_bool().unwrap_or(false) || s["windows"].as_bool().unwrap_or(false));
     ui.set_light(st["lightCapture"].as_bool().unwrap_or(false));
-    ui.set_show_native(s["windows"].as_bool().unwrap_or(false));
+    ui.set_show_native(true);
     ui.set_native(st["nativeEngine"].as_bool().unwrap_or(false));
     ui.set_indicator(!st["noIndicator"].as_bool().unwrap_or(false));
     ui.set_startup(st["runAtStartup"].as_bool().unwrap_or(false));

@@ -620,6 +620,8 @@ impl App {
             hevc: s.codec == "hevc",
             region: self.native_region(s),
             record: None,
+            #[cfg(not(windows))]
+            data_dir: self.data_dir.clone(),
         });
         match e {
             Ok(e) => {
@@ -630,6 +632,7 @@ impl App {
                 Ok(())
             }
             Err(m) => {
+                #[cfg(windows)]
                 self.set_err(&format!("The built-in engine could not start: {}. Turn off \"Built-in engine\" in settings to use ffmpeg instead.", m));
                 Err(m)
             }
@@ -974,7 +977,7 @@ impl App {
 
     fn snapshot(&self) -> Result<Settings, String> {
         let g = self.m.lock().unwrap();
-        if !(cfg!(windows) && g.settings.native_engine) {
+        if !(cfg!(any(windows, target_os = "linux")) && g.settings.native_engine) {
             self.ready(&g)?;
         }
         let mut s = g.settings.clone();
@@ -1239,6 +1242,8 @@ impl App {
             hevc: s.codec == "hevc",
             region: self.native_region(s),
             record: Some(rec.clone()),
+            #[cfg(not(windows))]
+            data_dir: self.data_dir.clone(),
         });
         match e {
             Ok(e) => {
@@ -1344,7 +1349,19 @@ impl App {
     pub fn start_replay(&self) -> Result<(), String> {
         let s = self.snapshot()?;
         if s.native_engine {
+            #[cfg(windows)]
             return self.start_native(&s);
+            #[cfg(not(windows))]
+            {
+                match self.start_native(&s) {
+                    Ok(()) => return Ok(()),
+                    Err(m) => {
+                        self.log_line(&format!("built-in engine could not start, using ffmpeg instead: {}", m));
+                        let g = self.m.lock().unwrap();
+                        self.ready(&g)?;
+                    }
+                }
+            }
         }
         let prev = {
             let mut g = self.m.lock().unwrap();

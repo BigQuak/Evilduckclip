@@ -6,6 +6,8 @@ pub mod mp4;
 pub mod mp4r;
 pub mod rec;
 pub mod ring;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(windows)]
 pub mod audio_win;
 #[cfg(windows)]
@@ -32,11 +34,14 @@ pub struct Packet {
 }
 
 /// Non-Windows builds have no built-in engine yet; this stub keeps the app code identical on every platform.
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub use linux as win;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub mod win {
     use super::{Codec, Packet};
     use std::sync::{Arc, Mutex};
-    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: u8, pub cursor: bool, pub hevc: bool, pub region: Option<(i32, i32, i32, i32)>, pub record: Option<std::sync::Arc<Mutex<Option<crate::engine::rec::Recorder>>>> }
+    pub struct Settings { pub monitor: usize, pub fps: u32, pub bitrate_bps: u32, pub seconds: f64, pub audio: u8, pub cursor: bool, pub hevc: bool, pub region: Option<(i32, i32, i32, i32)>, pub record: Option<std::sync::Arc<Mutex<Option<crate::engine::rec::Recorder>>>>, pub data_dir: std::path::PathBuf }
     pub struct Engine { pub w: u32, pub h: u32, pub info: Arc<Mutex<String>>, pub error: Arc<Mutex<String>> }
     pub fn display_size(_m: usize) -> Option<(u32, u32)> { None }
     impl Engine {
