@@ -254,6 +254,12 @@ try {
       if ($tn) { Copy-Item $tn.FullName (Join-Path $Out ("native_trim_precise_$prec.mp4")) -ErrorAction SilentlyContinue; Remove-Item $tn.FullName -ErrorAction SilentlyContinue }
     } catch { CK "built-in engine: trim precise=$prec" $false $_.Exception.Message }
   }
+  # keep one ffmpeg-made clip and one ffmpeg-made recording for analysis (why Media Foundation may reject them)
+  try {
+    $old = Get-ChildItem (Join-Path $env:USERPROFILE "Videos\EvilDuckClip") -Recurse -Filter "*.mp4" | Where-Object { $_.Name -notmatch "trim" } | Sort-Object LastWriteTime | Select-Object -First 3
+    $i = 0; foreach ($o in $old) { Copy-Item $o.FullName (Join-Path $Out ("ffmpeg_made_$i.mp4")); $i++ }
+    L ("kept ffmpeg-made clips: " + (($old | ForEach-Object { $_.Name }) -join ", "))
+  } catch { L "could not keep ffmpeg clips: $($_.Exception.Message)" }
   # long recording without ffmpeg
   try {
     $vroot = Join-Path $env:USERPROFILE "Videos\EvilDuckClip"
