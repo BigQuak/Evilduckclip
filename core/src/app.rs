@@ -1263,7 +1263,7 @@ impl App {
             Ok(e) => {
                 #[cfg(not(windows))]
                 {
-                    match crate::engine::rec::Recorder::create(&out, crate::engine::Codec::H264, e.w, e.h) {
+                    match crate::engine::rec::Recorder::create(&out, e.codec(), e.w, e.h) {
                         Ok(r) => { *rec.lock().unwrap() = Some(r); e.force_keyframe(); }
                         Err(m) => { e.stop_and_wait(); return Err(m); }
                     }
@@ -1311,7 +1311,7 @@ impl App {
             return self.start_native_record(&s);
         }
         #[cfg(target_os = "linux")]
-        if s.native_engine && (s.codec == "h264" || self.ffmpeg().is_empty()) {
+        if s.native_engine && (s.codec == "h264" || s.codec == "hevc" || self.ffmpeg().is_empty()) {
             match self.start_native_record(&s) {
                 Ok(()) => return Ok(()),
                 Err(m) => {
@@ -1381,7 +1381,7 @@ impl App {
 
     pub fn start_replay(&self) -> Result<(), String> {
         let s = self.snapshot()?;
-        if s.native_engine && (cfg!(windows) || s.codec == "h264" || self.ffmpeg().is_empty()) {
+        if s.native_engine && (cfg!(windows) || s.codec == "h264" || s.codec == "hevc" || self.ffmpeg().is_empty()) {
             #[cfg(windows)]
             return self.start_native(&s);
             #[cfg(not(windows))]

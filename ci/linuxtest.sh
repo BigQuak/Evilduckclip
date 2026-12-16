@@ -38,6 +38,9 @@ set -- $J; [ "$1" = 200 ] && [ "$2" -gt 2000 ] && ok "preview frame without ffmp
 post /api/trim "{\"path\":\"$REL\",\"start\":2,\"end\":5,\"precise\":true,\"replace\":false}" | grep -q '"ok":true' && ok "precise trim without ffmpeg" || bad "precise trim"
 post /api/trim "{\"path\":\"$REL\",\"start\":2,\"end\":5,\"precise\":false,\"replace\":false}" | grep -q '"ok":true' && ok "lossless trim" || bad "lossless trim"
 post /api/screenshot >/dev/null; sleep 2; [ -n "$(find $T/Videos -name '*.png')" ] && ok "screenshot without ffmpeg" || bad "screenshot"
+mkdir -p $T/Videos/Desktop; ffmpeg -v error -y -f lavfi -i testsrc2=size=1280x720:rate=30 -t 3 -c:v libx265 -preset ultrafast -tag:v hvc1 -x265-params log-level=error -pix_fmt yuv420p $T/Videos/Desktop/hevc_made.mp4
+J=$(curl -s -o $T/h.jpg -w "%{http_code} %{size_download}" -H "$H" "$B/api/frame?path=Desktop/hevc_made.mp4&at=1.5&w=480&t=$TOK&nof=1")
+set -- $J; [ "$1" = 200 ] && [ "$2" -gt 2000 ] && ok "HEVC clip preview without ffmpeg ($2 bytes)" || bad "HEVC preview ($J)"
 post /api/replay/stop >/dev/null; sleep 2
 python3 - $T/d/evilduckclip/settings.json <<'PY'
 import json,sys
