@@ -104,18 +104,18 @@ fn reader(p: Arc<Pulse>, dev: Option<&str>, label: &str, q: Arc<SrcQ>, stop: Arc
 }
 
 /// mode: 1 = desktop sound, 2 = microphone, 3 = both mixed. Returns once the capture threads are running.
-pub fn start(ring: Arc<AudioRing>, stop: Arc<AtomicBool>, t0: Instant, status: Arc<Mutex<String>>, mode: u8) {
+pub fn start(ring: Arc<AudioRing>, stop: Arc<AtomicBool>, t0: Instant, status: Arc<Mutex<String>>, mode: u8, mic: Option<String>) {
     let _ = std::thread::Builder::new().name("native-audio".into()).spawn(move || {
         let note = |m: String| { let mut s = status.lock().unwrap(); *s = format!("{} (no sound: {})", *s, m); };
         let pulse = match Pulse::load() { Ok(p) => Arc::new(p), Err(e) => return note(e) };
         let errs = Arc::new(Mutex::new(vec![]));
         let mut qs = vec![];
-        for (bit, dev, label) in [(1u8, Some("@DEFAULT_MONITOR@"), "desktop sound"), (2u8, None, "microphone")] {
+        for (bit, dev, label) in [(1u8, Some("@DEFAULT_MONITOR@".to_string()), "desktop sound"), (2u8, mic.clone(), "microphone")] {
             if mode & bit == 0 { continue; }
             let q = Arc::new(SrcQ { pcm: Mutex::new(VecDeque::new()) });
             qs.push(q.clone());
             let (p, st, er) = (pulse.clone(), stop.clone(), errs.clone());
-            let _ = std::thread::Builder::new().name(format!("audio-{}", label)).spawn(move || reader(p, dev, label, q, st, t0, er));
+            let _ = std::thread::Builder::new().name(format!("audio-{}", label)).spawn(move || reader(p, dev.as_deref(), label, q, st, t0, er));
         }
         let mut enc = match AacEncoder::new(RATE, CH as u16, 192_000) { Ok(e) => e, Err(e) => return note(format!("{}", e)) };
         *ring.asc.lock().unwrap() = enc.audio_specific_config();

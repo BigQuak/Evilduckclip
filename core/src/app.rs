@@ -624,6 +624,8 @@ impl App {
             data_dir: self.data_dir.clone(),
             #[cfg(not(windows))]
             allow_cpu: self.ffmpeg().is_empty(),
+            #[cfg(not(windows))]
+            mic: native_mic_name(&s.audio_device),
         });
         match e {
             Ok(e) => {
@@ -1254,6 +1256,8 @@ impl App {
             data_dir: self.data_dir.clone(),
             #[cfg(not(windows))]
             allow_cpu: self.ffmpeg().is_empty(),
+            #[cfg(not(windows))]
+            mic: native_mic_name(&s.audio_device),
         });
         match e {
             Ok(e) => {
@@ -1307,7 +1311,7 @@ impl App {
             return self.start_native_record(&s);
         }
         #[cfg(target_os = "linux")]
-        if s.native_engine {
+        if s.native_engine && (s.codec == "h264" || self.ffmpeg().is_empty()) {
             match self.start_native_record(&s) {
                 Ok(()) => return Ok(()),
                 Err(m) => {
@@ -1377,7 +1381,7 @@ impl App {
 
     pub fn start_replay(&self) -> Result<(), String> {
         let s = self.snapshot()?;
-        if s.native_engine {
+        if s.native_engine && (cfg!(windows) || s.codec == "h264" || self.ffmpeg().is_empty()) {
             #[cfg(windows)]
             return self.start_native(&s);
             #[cfg(not(windows))]
@@ -1717,7 +1721,7 @@ impl App {
         let native = self.m.lock().unwrap().settings.native_engine;
         #[cfg(not(any(windows, target_os = "linux")))]
         let native = false;
-        let list = if native { vec!["Desktop sound (what you hear)".to_string(), "Microphone".to_string(), "Desktop sound + microphone".to_string()] } else if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
+        let list = if native { native_audio_list() } else if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
         let mut g = self.m.lock().unwrap();
         g.audio_cache = Some(list.clone());
         g.audio_at = Instant::now();
@@ -2345,6 +2349,24 @@ impl Drop for RmDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+/// The sound choices of the built-in engine. On Linux every real microphone is listed by name.
+fn native_audio_list() -> Vec<String> {
+    let mut v = vec!["Desktop sound (what you hear)".to_string(), "Microphone".to_string(), "Desktop sound + microphone".to_string()];
+    #[cfg(target_os = "linux")]
+    {
+        let mics: Vec<String> = crate::plat::pulse_sources().into_iter().filter(|n| n != "default" && !n.ends_with(".monitor")).collect();
+        for m in &mics { v.push(format!("Microphone: {}", m)); }
+        for m in &mics { v.push(format!("Desktop sound + microphone: {}", m)); }
+    }
+    v
+}
+/// The microphone named in a choice like "Microphone: alsa_input.usb-..." (None = the default one).
+#[allow(dead_code)]
+fn native_mic_name(name: &str) -> Option<String> {
+    let i = name.find(": ")?;
+    let n = name[i + 2..].trim();
+    if n.is_empty() { None } else { Some(n.to_string()) }
 }
 /// 0 = no sound, 1 = desktop sound, 2 = microphone, 3 = both (from the audio device name chosen in the settings)
 fn native_audio_mode(name: &str) -> u8 {

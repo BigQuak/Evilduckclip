@@ -26,6 +26,8 @@ pub struct Settings {
     pub data_dir: std::path::PathBuf,
     /// no ffmpeg to fall back on: use the CPU encoder when the GPU one is not available
     pub allow_cpu: bool,
+    /// microphone to record (None = the default one)
+    pub mic: Option<String>,
 }
 
 pub struct Engine {
@@ -78,10 +80,6 @@ impl Engine {
     }
 
     pub fn start(s: Settings) -> Result<Engine, String> {
-        if s.hevc {
-            // the VA-API path here is H.264 only; say so instead of silently changing the codec
-            return Err("the built-in engine on Linux only does H.264 so far".into());
-        }
         // fail fast (before any screen-share dialog) when there is no usable GPU/VA-API at all
         let force_cpu = std::env::var_os("EDC_SW_ENCODE").is_some();
         let use_cpu = if force_cpu { true } else {
@@ -140,7 +138,7 @@ impl Engine {
                     }
                 }));
             }
-            super::audio_lin::start(a.clone(), e.stop.clone(), t0, e.info.clone(), s.audio);
+            super::audio_lin::start(a.clone(), e.stop.clone(), t0, e.info.clone(), s.audio, s.mic.clone());
         }
         let (stop, alive, err, idr_flag) = (e.stop.clone(), e.alive.clone(), e.error.clone(), e.idr.clone());
         std::thread::spawn(move || {
@@ -959,7 +957,7 @@ pub fn screenshot_png(monitor: usize, cursor: bool, data_dir: &std::path::Path, 
         src.kill();
         (bgra_to_rgb(&raw, w * 4, w, h, swap), w, h)
     } else {
-        let st = Settings { monitor, fps: 30, bitrate_bps: 0, seconds: 0.0, audio: 0, cursor, hevc: false, region: None, record: None, data_dir: data_dir.to_path_buf(), allow_cpu: false };
+        let st = Settings { monitor, fps: 30, bitrate_bps: 0, seconds: 0.0, audio: 0, cursor, hevc: false, region: None, record: None, data_dir: data_dir.to_path_buf(), allow_cpu: false, mic: None };
         let x = X11Source::open(&st)?;
         use x11rb::protocol::xproto::*;
         let r = get_image(&x.conn, ImageFormat::Z_PIXMAP, x.root, x.x, x.y, x.w, x.h, !0).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
