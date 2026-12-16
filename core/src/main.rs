@@ -57,6 +57,20 @@ fn main() {
     if args.first().map(|s| s.as_str()) == Some("--mux-annexb") {
         std::process::exit(engine::mp4::dev_main(&args[1..]));
     }
+    #[cfg(target_os = "linux")]
+    if args.first().map(|s| s.as_str()) == Some("--sw") {
+        // developer tool: --sw jpeg IN OUT AT W | --sw trim IN OUT START END KBPS
+        let a = &args[1..];
+        let f = |i: usize| a.get(i).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        let t0 = std::time::Instant::now();
+        let r = match a.first().map(|s| s.as_str()) {
+            Some("jpeg") => engine::sw::frame_jpeg(std::path::Path::new(&a[1]), f(3), f(4) as u32).and_then(|b| std::fs::write(&a[2], b).map_err(|e| e.to_string())),
+            Some("trim") => engine::sw::trim_precise(std::path::Path::new(&a[1]), std::path::Path::new(&a[2]), f(3), f(4), (f(5) * 1000.0) as u32),
+            _ => Err("usage".into()),
+        };
+        println!("{:?} in {:.2}s", r, t0.elapsed().as_secs_f64());
+        std::process::exit(if r.is_ok() { 0 } else { 1 });
+    }
     if args.first().map(|s| s.as_str()) == Some("--mp4") {
         std::process::exit(engine::mp4r::dev_main(&args[1..]));
     }

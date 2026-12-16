@@ -622,6 +622,8 @@ impl App {
             record: None,
             #[cfg(not(windows))]
             data_dir: self.data_dir.clone(),
+            #[cfg(not(windows))]
+            allow_cpu: self.ffmpeg().is_empty(),
         });
         match e {
             Ok(e) => {
@@ -1218,8 +1220,8 @@ impl App {
         }
         #[cfg(not(windows))]
         {
-            let _ = s;
-            None
+            // Linux: only whether to ask the desktop for a single window (the portal shows its own picker)
+            if s.capture == "game" { Some((0, 0, 0, 0)) } else { None }
         }
     }
 
@@ -1230,8 +1232,14 @@ impl App {
         let dir = self.out_dir(s)?;
         let out = dir.join(format!("{}.mp4", local_fmt(SystemTime::now(), "Video_%Y-%m-%d_%H-%M-%S")));
         let mbps = target_mbps(s);
-        let probe = crate::engine::win::display_size(s.monitor.max(0) as usize).ok_or("no display found")?;
-        let rec = Arc::new(Mutex::new(Some(crate::engine::rec::Recorder::create(&out, crate::engine::Codec::H264, probe.0, probe.1)?)));
+        #[cfg(windows)]
+        let rec = {
+            let probe = crate::engine::win::display_size(s.monitor.max(0) as usize).ok_or("no display found")?;
+            Arc::new(Mutex::new(Some(crate::engine::rec::Recorder::create(&out, crate::engine::Codec::H264, probe.0, probe.1)?)))
+        };
+        // on Linux the screen size is only known once the capture is running, so the recorder is attached right after
+        #[cfg(not(windows))]
+        let rec: Arc<Mutex<Option<crate::engine::rec::Recorder>>> = Arc::new(Mutex::new(None));
         let e = crate::engine::win::Engine::start(crate::engine::win::Settings {
             monitor: s.monitor.max(0) as usize,
             fps: s.fps.clamp(15, 120) as u32,
@@ -1244,9 +1252,18 @@ impl App {
             record: Some(rec.clone()),
             #[cfg(not(windows))]
             data_dir: self.data_dir.clone(),
+            #[cfg(not(windows))]
+            allow_cpu: self.ffmpeg().is_empty(),
         });
         match e {
             Ok(e) => {
+                #[cfg(not(windows))]
+                {
+                    match crate::engine::rec::Recorder::create(&out, crate::engine::Codec::H264, e.w, e.h) {
+                        Ok(r) => { *rec.lock().unwrap() = Some(r); e.force_keyframe(); }
+                        Err(m) => { e.stop_and_wait(); return Err(m); }
+                    }
+                }
                 self.log_line(&format!("native recording started: {}x{} {}", e.w, e.h, e.info.lock().unwrap()));
                 let mut g = self.m.lock().unwrap();
                 g.native_rec = Some(NativeRec { eng: Arc::new(e), rec, started: Instant::now(), out });
@@ -1257,6 +1274,7 @@ impl App {
             }
             Err(m) => {
                 let _ = fs::remove_file(out.with_extension("mp4.part"));
+                #[cfg(windows)]
                 self.set_err(&format!("The built-in engine could not start recording: {}", m));
                 Err(m)
             }
@@ -1287,6 +1305,17 @@ impl App {
         let s = self.snapshot()?;
         if s.native_engine && cfg!(windows) {
             return self.start_native_record(&s);
+        }
+        #[cfg(target_os = "linux")]
+        if s.native_engine {
+            match self.start_native_record(&s) {
+                Ok(()) => return Ok(()),
+                Err(m) => {
+                    self.log_line(&format!("built-in recording could not start, using ffmpeg instead: {}", m));
+                    let g = self.m.lock().unwrap();
+                    self.ready(&g)?;
+                }
+            }
         }
         {
             let mut g = self.m.lock().unwrap();
@@ -1608,7 +1637,18 @@ impl App {
             self.grab_screenshot(&s, &out)
         };
         #[cfg(not(windows))]
-        let (msg, ok) = self.grab_screenshot(&s, &out);
+        let (msg, ok) = {
+            #[cfg(target_os = "linux")]
+            let native = if s.native_engine {
+                match crate::engine::linux::screenshot_png(s.monitor.max(0) as usize, s.cursor, &self.data_dir, Path::new(&out)) {
+                    Ok(()) => Some((String::new(), true)),
+                    Err(e) => { self.log_line(&format!("built-in screenshot failed, using ffmpeg: {}", e)); None }
+                }
+            } else { None };
+            #[cfg(not(target_os = "linux"))]
+            let native: Option<(String, bool)> = None;
+            native.unwrap_or_else(|| self.grab_screenshot(&s, &out))
+        };
         if !ok {
             self.set_err(&format!("screenshot: {}", msg.trim()));
             self.notify("err", "Screenshot failed");
@@ -1673,9 +1713,9 @@ impl App {
                 }
             }
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let native = self.m.lock().unwrap().settings.native_engine;
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let native = false;
         let list = if native { vec!["Desktop sound (what you hear)".to_string(), "Microphone".to_string(), "Desktop sound + microphone".to_string()] } else if self.ffmpeg().is_empty() { vec![] } else { pulse_sources() };
         let mut g = self.m.lock().unwrap();
@@ -1826,6 +1866,16 @@ impl App {
                         }
                     }
                     self.log_line(&format!("built-in decoder failed on {}: {}", win_base(&full.to_string_lossy()), e));
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // the pure-Rust decoder: used when the built-in engine is on, or when there is no ffmpeg to ask
+            if self.m.lock().unwrap().settings.native_engine || self.ffmpeg().is_empty() || !allow_ffmpeg {
+                match crate::engine::sw::frame_jpeg(full, at, w) {
+                    Ok(b) => return Some(b),
+                    Err(e) => self.log_line(&format!("built-in decoder failed on {}: {}", win_base(&full.to_string_lossy()), e)),
                 }
             }
         }
@@ -2003,6 +2053,31 @@ impl App {
             let _rm = RmFile(tmp.clone());
             let bps = (target_mbps(&s).clamp(2.0, 150.0) * 1e6) as u32;
             match crate::engine::decode_win::trim_precise(&full, Path::new(&tmp), start, end, bps, s.codec == "hevc") {
+                Ok(()) if fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false) => {
+                    fs::rename(&tmp, &final_s).map_err(|e| format!("could not save the trimmed clip (is it open in another program?): {}", e))?;
+                    let rel = Path::new(&final_s).strip_prefix(&s.output_dir).map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| win_base(&final_s).to_string());
+                    self.notify("ok", &format!("Trimmed clip saved: {}", rel));
+                    return Ok(rel);
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    self.log_line(&format!("built-in precise trim failed: {}", e));
+                    if self.ffmpeg().is_empty() {
+                        return Err(format!("precise trim failed: {}", e));
+                    }
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if req.precise && (s.native_engine || self.ffmpeg().is_empty()) {
+            // frame-exact cut with the built-in decoder and encoder (no ffmpeg)
+            let full_s = full.to_string_lossy().to_string();
+            let final_s = if req.replace { full_s.clone() } else { clip::trim_name(&full_s, &|p| Path::new(p).is_file()) };
+            let tmp = format!("{}.part.mp4", final_s.trim_end_matches(".mp4"));
+            let _rm = RmFile(tmp.clone());
+            let bps = (target_mbps(&s).clamp(2.0, 150.0) * 1e6) as u32;
+            match crate::engine::sw::trim_precise(&full, Path::new(&tmp), start, end, bps) {
                 Ok(()) if fs::metadata(&tmp).map(|m| m.len() > 0).unwrap_or(false) => {
                     fs::rename(&tmp, &final_s).map_err(|e| format!("could not save the trimmed clip (is it open in another program?): {}", e))?;
                     let rel = Path::new(&final_s).strip_prefix(&s.output_dir).map(|p| p.to_string_lossy().to_string())

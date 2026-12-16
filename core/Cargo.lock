@@ -974,11 +974,13 @@ version = "5.1.0"
 dependencies = [
  "cc",
  "evilduckclip-gui",
+ "h264r",
  "jpeg-encoder",
  "libc",
  "libloading",
  "pkg-config",
  "png 0.17.16",
+ "rust-motion-aacenc",
  "serde",
  "serde_json",
  "windows 0.58.0",
@@ -1391,6 +1393,39 @@ dependencies = [
  "presser",
  "thiserror 2.0.21",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "h264r"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83935f79768358e4c385c1ae27dfd21f9f28c8f71502dd388d891c9d0e033ae4"
+dependencies = [
+ "h264r-common",
+ "h264r-decoder",
+ "h264r-encoder",
+]
+
+[[package]]
+name = "h264r-common"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b787c6d90d77b2950e4c4f27ed39a4c786ac517341078a4f8777400e97fdf6f"
+
+[[package]]
+name = "h264r-decoder"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f68b4a59a55be0667a4a868d0f9976379fea37668edede60a285b8d1f99ae824"
+dependencies = [
+ "h264r-common",
+]
+
+[[package]]
+name = "h264r-encoder"
+version = "0.2.0"
+dependencies = [
+ "h264r-common",
 ]
 
 [[package]]
@@ -3414,6 +3449,26 @@ dependencies = [
  "snafu",
  "unicode-linebreak",
  "unicode-width",
+]
+
+[[package]]
+name = "rust-motion-aacenc"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de8ab640a551c50ca99aba02510c603c5921769636bf16f93c1fa43df77145a6"
+dependencies = [
+ "rust-motion-media-core",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "rust-motion-media-core"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e171af413fb7e18f0d46c5eab622bae55d6b301597e23feb085248eafcc834bc"
+dependencies = [
+ "serde",
+ "thiserror 1.0.69",
 ]
 
 [[package]]

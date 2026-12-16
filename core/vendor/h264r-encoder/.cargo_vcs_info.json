@@ -1,0 +1,7 @@
+{
+  "git": {
+    "sha1": "8367c15b37672d3c664f3578af2038aee9da317e",
+    "dirty": true
+  },
+  "path_in_vcs": "crates/h264r-encoder"
+}

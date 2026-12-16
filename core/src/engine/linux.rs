@@ -24,6 +24,8 @@ pub struct Settings {
     pub region: Option<(i32, i32, i32, i32)>,
     pub record: Option<Arc<Mutex<Option<super::rec::Recorder>>>>,
     pub data_dir: std::path::PathBuf,
+    /// no ffmpeg to fall back on: use the CPU encoder when the GPU one is not available
+    pub allow_cpu: bool,
 }
 
 pub struct Engine {
@@ -34,6 +36,8 @@ pub struct Engine {
     ring: Arc<Mutex<Ring>>,
     stop: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
+    audio: Option<Arc<super::audio_lin::AudioRing>>,
+    idr: Arc<AtomicBool>,
 }
 
 pub fn display_size(_m: usize) -> Option<(u32, u32)> {
@@ -53,6 +57,10 @@ impl Engine {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
+    /// Makes the next picture a keyframe (used when a long recording attaches to the running capture).
+    pub fn force_keyframe(&self) {
+        self.idr.store(true, Ordering::SeqCst);
+    }
     pub fn running(&self) -> bool {
         self.alive.load(Ordering::SeqCst) && !self.stop.load(Ordering::SeqCst)
     }
@@ -66,7 +74,7 @@ impl Engine {
         Codec::H264
     }
     pub fn audio_track(&self) -> Option<super::mp4::AudioTrack> {
-        None
+        self.audio.as_ref().and_then(|a| a.track())
     }
 
     pub fn start(s: Settings) -> Result<Engine, String> {
@@ -75,7 +83,14 @@ impl Engine {
             return Err("the built-in engine on Linux only does H.264 so far".into());
         }
         // fail fast (before any screen-share dialog) when there is no usable GPU/VA-API at all
-        VaEncoder::open(640, 360, s.fps.max(1), s.bitrate_bps.min(4_000_000)).map(drop)?;
+        let force_cpu = std::env::var_os("EDC_SW_ENCODE").is_some();
+        let use_cpu = if force_cpu { true } else {
+            match VaEncoder::open(640, 360, s.fps.max(1), s.bitrate_bps.min(4_000_000)) {
+                Ok(_) => false,
+                Err(m) if s.allow_cpu => { eprintln!("GPU encoder unavailable ({}); using the CPU encoder", m); true }
+                Err(m) => return Err(m),
+            }
+        };
         let wayland = crate::plat::is_wayland();
         let mut src: Box<dyn Source> = if wayland { Box::new(WaySource::open(&s)?) } else { Box::new(X11Source::open(&s)?) };
         let (w, h) = src.size();
@@ -83,11 +98,15 @@ impl Engine {
         if w < 64 || h < 64 {
             return Err(format!("the screen is too small to capture ({}x{})", w, h));
         }
-        let enc = VaEncoder::open(w, h, s.fps.max(1), s.bitrate_bps)?;
-        let mut info = format!("VA-API H.264 ({}) on {}, {}, {} capture", enc.profile_name, enc.device, enc.vendor, if wayland { "Wayland (PipeWire)" } else { "X11" });
-        if s.audio != 0 {
-            info.push_str("; sound is not supported by the built-in engine on Linux yet");
-        }
+        let cap = if wayland { "Wayland (PipeWire)" } else { "X11" };
+        let (enc, info) = if use_cpu {
+            (Enc::Sw(SwEncoder::open(w, h, s.fps.max(1), s.bitrate_bps)?), format!("CPU H.264 encoder (no VA-API GPU found; slower, lower frame rate), {} capture", cap))
+        } else {
+            let e = VaEncoder::open(w, h, s.fps.max(1), s.bitrate_bps)?;
+            let i = format!("VA-API H.264 ({}) on {}, {}, {} capture", e.profile_name, e.device, e.vendor, cap);
+            (Enc::Va(e), i)
+        };
+        let mut info = info;
         let ring = Arc::new(Mutex::new({
             let mut r = Ring::new(if s.record.is_some() { 3.0 } else { s.seconds });
             if let Some(rec) = s.record.clone() {
@@ -107,11 +126,25 @@ impl Engine {
             ring: ring.clone(),
             stop: Arc::new(AtomicBool::new(false)),
             alive: Arc::new(AtomicBool::new(true)),
+            idr: Arc::new(AtomicBool::new(false)),
+            audio: if s.audio != 0 { Some(Arc::new(super::audio_lin::AudioRing::new(s.seconds))) } else { None },
         };
-        let (stop, alive, err) = (e.stop.clone(), e.alive.clone(), e.error.clone());
+        let t0 = Instant::now();
+        if let Some(a) = &e.audio {
+            if let Some(rec) = s.record.clone() {
+                let (asc, mut set) = (a.asc(), false);
+                *a.sink.lock().unwrap() = Some(Box::new(move |pts, d| {
+                    if let Some(x) = rec.lock().unwrap().as_mut() {
+                        if !set { x.set_audio(super::audio_lin::RATE, 2, asc.clone()); set = true; }
+                        x.push_audio(pts, d);
+                    }
+                }));
+            }
+            super::audio_lin::start(a.clone(), e.stop.clone(), t0, e.info.clone(), s.audio);
+        }
+        let (stop, alive, err, idr_flag) = (e.stop.clone(), e.alive.clone(), e.error.clone(), e.idr.clone());
         std::thread::spawn(move || {
             let mut enc = enc;
-            let t0 = Instant::now();
             let mut last_pts = -1i64;
             let mut buf = vec![0u8; (w * h * 3 / 2) as usize];
             let mut n_frames = 0u64;
@@ -126,7 +159,7 @@ impl Engine {
                         pts = last_pts + 1;
                     }
                     last_pts = pts;
-                    let (data, key) = enc.encode(&buf)?;
+                    let (data, key) = enc.encode(&buf, idr_flag.swap(false, Ordering::SeqCst))?;
                     n_frames += 1;
                     ring.lock().unwrap().push(Packet { data, pts_us: pts, key });
                 }
@@ -242,7 +275,7 @@ impl X11Source {
                 }
             }
         }
-        if let Some((rx, ry, rw, rh)) = s.region {
+        if let Some((rx, ry, rw, rh)) = s.region.filter(|r| r.2 > 0 && r.3 > 0) {
             x = rx as i16;
             y = ry as i16;
             w = rw as u16;
@@ -456,6 +489,56 @@ fn make_slice_header(idr: bool, frame_num: u32, idr_id: u32, poc_lsb: u32, qp_de
     (with_start(nal, v), bits + 8)
 }
 
+// ---------------------------------------------------------------- encoders
+
+enum Enc {
+    Va(VaEncoder),
+    Sw(SwEncoder),
+}
+impl Enc {
+    fn encode(&mut self, nv12: &[u8], force_idr: bool) -> Result<(Vec<u8>, bool), String> {
+        match self {
+            Enc::Va(v) => v.encode(nv12, force_idr),
+            Enc::Sw(v) => v.encode(nv12, force_idr),
+        }
+    }
+}
+
+/// Last-resort encoder (pure Rust, on the CPU) for machines without a VA-API GPU and without ffmpeg.
+struct SwEncoder {
+    enc: h264r::Encoder,
+    w: usize,
+    h: usize,
+    n: i64,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+impl SwEncoder {
+    fn open(w: u32, h: u32, fps: u32, bps: u32) -> Result<SwEncoder, String> {
+        let mut cfg = h264r::Config::new(w, h);
+        cfg.fps_num = fps;
+        cfg.gop_length = (fps * 2).max(30);
+        cfg.rate_control = h264r::RateControl::Abr { bitrate_kbps: (bps / 1000).max(500) };
+        cfg.preset = h264r::Preset::FastScreen;
+        cfg.threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8);
+        let enc = h264r::Encoder::new(cfg).map_err(|e| format!("CPU encoder: {}", e))?;
+        Ok(SwEncoder { enc, w: w as usize, h: h as usize, n: 0, u: vec![0; (w * h / 4) as usize], v: vec![0; (w * h / 4) as usize] })
+    }
+    fn encode(&mut self, nv12: &[u8], force_idr: bool) -> Result<(Vec<u8>, bool), String> {
+        let (w, h) = (self.w, self.h);
+        for (i, c) in nv12[w * h..].chunks_exact(2).enumerate() {
+            self.u[i] = c[0];
+            self.v[i] = c[1];
+        }
+        if force_idr { self.enc.request_keyframe(); }
+        let view = h264r::FrameView::I420 { width: w as u32, height: h as u32, y: &nv12[..w * h], y_stride: w, u: &self.u, u_stride: w / 2, v: &self.v, v_stride: w / 2 };
+        self.enc.send(view, self.n).map_err(|e| format!("CPU encoder: {}", e))?;
+        self.n += 1;
+        let p = self.enc.receive().ok_or("the CPU encoder produced no data")?;
+        Ok((p.data.to_vec(), p.is_keyframe))
+    }
+}
+
 // ---------------------------------------------------------------- VA-API encoder
 
 macro_rules! vacall {
@@ -617,7 +700,7 @@ impl VaEncoder {
         };
         // probe once so unsupported drivers fail now (with a clear message), not on the first replay
         let blank = vec![128u8; (w * h * 3 / 2) as usize];
-        v.encode(&blank).map_err(|m| format!("test frame: {}", m))?;
+        v.encode(&blank, true).map_err(|m| format!("test frame: {}", m))?;
         v.n = 0;
         Ok(v)
     }
@@ -700,9 +783,9 @@ impl VaEncoder {
     }
 
     /// Encodes one NV12 frame; returns the Annex B access unit and whether it is a keyframe.
-    fn encode(&mut self, nv12: &[u8]) -> Result<(Vec<u8>, bool), String> {
+    fn encode(&mut self, nv12: &[u8], force_idr: bool) -> Result<(Vec<u8>, bool), String> {
         self.upload(nv12)?;
-        let idr = self.n % self.idr_period == 0;
+        let idr = force_idr || self.n % self.idr_period == 0;
         if idr { self.n = 0; self.idr_id = (self.idr_id + 1) & 0xffff; }
         let frame_num = self.n % (1 << LOG2_FRAME_NUM);
         let poc = ((self.n * 2) % 256) as i32;
@@ -861,4 +944,46 @@ mod tests {
         assert!(out[0] >= 234 && out[0] <= 236, "{}", out[0]);
         assert!((out[16] as i32 - 128).abs() <= 1);
     }
+}
+
+/// A lossless PNG of the screen without ffmpeg (X11 GetImage, or one frame from the Wayland screen-share).
+pub fn screenshot_png(monitor: usize, cursor: bool, data_dir: &std::path::Path, out: &std::path::Path) -> Result<(), String> {
+    let (rgb, w, h) = if crate::plat::is_wayland() {
+        let mut src = crate::way::open_wayland(data_dir, false, cursor, 30, 1, false)?;
+        let (w, h) = (src.w as usize, src.h as usize);
+        let pix = src.pix.clone();
+        let swap = match pix.as_str() { "bgr0" | "bgra" => false, "rgb0" | "rgba" => true, p => { src.kill(); return Err(format!("unsupported pixel format {}", p)); } };
+        let mut f = std::fs::File::from(src.frames.take().ok_or("no frame pipe")?);
+        let mut raw = vec![0u8; w * h * 4];
+        std::io::Read::read_exact(&mut f, &mut raw).map_err(|e| format!("the screen share ended before a picture arrived ({})", e))?;
+        src.kill();
+        (bgra_to_rgb(&raw, w * 4, w, h, swap), w, h)
+    } else {
+        let st = Settings { monitor, fps: 30, bitrate_bps: 0, seconds: 0.0, audio: 0, cursor, hevc: false, region: None, record: None, data_dir: data_dir.to_path_buf(), allow_cpu: false };
+        let x = X11Source::open(&st)?;
+        use x11rb::protocol::xproto::*;
+        let r = get_image(&x.conn, ImageFormat::Z_PIXMAP, x.root, x.x, x.y, x.w, x.h, !0).map_err(|e| e.to_string())?.reply().map_err(|e| e.to_string())?;
+        let (w, h) = (x.w as usize, x.h as usize);
+        if r.data.len() < w * h * 4 { return Err("the X server returned an unexpected pixel format (need 32-bit)".into()); }
+        (bgra_to_rgb(&r.data, w * 4, w, h, false), w, h)
+    };
+    let f = std::fs::File::create(out).map_err(|e| e.to_string())?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgb);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.set_compression(png::Compression::Fast);
+    let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+    wr.write_image_data(&rgb).map_err(|e| e.to_string())
+}
+
+fn bgra_to_rgb(src: &[u8], stride: usize, w: usize, h: usize, swap_rb: bool) -> Vec<u8> {
+    let (ro, bo) = if swap_rb { (0, 2) } else { (2, 0) };
+    let mut o = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        for x in 0..w {
+            let p = &src[y * stride + x * 4..];
+            o.extend([p[ro], p[1], p[bo]]);
+        }
+    }
+    o
 }

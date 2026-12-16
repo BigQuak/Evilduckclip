@@ -64,6 +64,10 @@ jobs:
           cargo build --release --manifest-path gui/Cargo.toml
       - name: Test
         run: cargo test --release --manifest-path core/Cargo.toml
+      - name: Built-in engine end-to-end test (virtual screen and sound card, no ffmpeg for the app)
+        run: |
+          sudo apt-get install -y xvfb x11-apps pulseaudio pulseaudio-utils ffmpeg curl
+          bash ci/linuxtest.sh "$PWD/core/target/release/evilduckclip"
       - name: Build the AppImage
         run: |
           rm -rf AppDir && cp -r packaging/AppDir AppDir

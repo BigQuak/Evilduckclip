@@ -1,0 +1,23 @@
+[package]
+name = "h264r-encoder"
+description = "Pure-Rust deterministic H.264/AVC encoder (High and Constrained Baseline)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+threading = ["dep:rayon"]
+simd = ["h264r-common/simd"]
+
+[dependencies]
+h264r-common = { workspace = true }
+rayon = { workspace = true, optional = true }
+
+[lints]
+workspace = true
