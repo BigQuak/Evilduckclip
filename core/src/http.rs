@@ -185,7 +185,7 @@ pub fn state() -> Value {
         (name, exe) = a.resolve_app(&cur);
     }
     o.insert("target".into(), json!({"name": name, "exe": exe}));
-    if !detecting && o["ffmpeg"] == json!(true) {
+    if !detecting && o["ffmpeg"] == json!(true) && !(settings.native_engine && cfg!(any(windows, target_os = "linux"))) {
         if let Ok((_, n)) = a.resolve_encoder(&settings) {
             o.insert("encoder".into(), json!(n));
         }
@@ -280,7 +280,11 @@ fn handle(mut s: TcpStream) {
             let changed = {
                 let mut g = a.m.lock().unwrap();
                 let (om, oc, os) = (g.settings.hotkeys.clone(), g.settings.hotkey_custom.clone(), g.settings.run_at_startup);
+                let was_native = g.settings.native_engine;
                 g.settings = sanitize(ns, monitor_count());
+                if was_native && !g.settings.native_engine {
+                    std::thread::spawn(|| app().check_ffmpeg());
+                }
                 a.save_settings_locked(&g);
                 if g.settings.run_at_startup != os {
                     let on = g.settings.run_at_startup;
