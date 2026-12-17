@@ -970,7 +970,7 @@ dependencies = [
 
 [[package]]
 name = "evilduckclip"
-version = "5.2.1"
+version = "5.2.2"
 dependencies = [
  "cc",
  "evilduckclip-gui",
