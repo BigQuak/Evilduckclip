@@ -737,6 +737,7 @@ export component App inherits Window {
     callback act(string, string);
     callback setting(string, string);
     callback clip-open(int);
+    callback gal-range(int, int);
     callback clip-star(int);
     callback clip-rename(int);
     callback clip-pick(int);
@@ -752,6 +753,10 @@ export component App inherits Window {
     property <length> cw: (gal-w - (cols - 1) * 12px) / cols;
     property <length> ch: 78px + 56px;
     property <int> rows: Math.ceil(clips.length / cols);
+    property <int> vis-first: Math.max(0, Math.floor(-gal-scroll.viewport-y / root.ch) - 1) * root.cols;
+    property <int> vis-last: (Math.ceil((-gal-scroll.viewport-y + gal-scroll.height) / root.ch) + 1) * root.cols;
+    changed vis-first => { root.gal-range(root.vis-first, root.vis-last); }
+    changed vis-last => { root.gal-range(root.vis-first, root.vis-last); }
     property <bool> narrow: root.width <= 1180px;
     property <length> side-w: root.width <= 940px ? 288px : (root.width <= 1180px ? 316px : 372px);
 
