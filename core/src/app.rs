@@ -706,9 +706,22 @@ impl App {
         if ff.is_empty() {
             return;
         }
+        // the built-in engine needs none of this: do not start ffmpeg just to look around (it is probed when the setting is turned off)
+        if cfg!(any(windows, target_os = "linux")) && self.m.lock().unwrap().settings.native_engine {
+            return;
+        }
         let dd = self.capture_supported();
         self.m.lock().unwrap().has_dd = dd;
         std::thread::Builder::new().stack_size(256 * 1024).spawn(|| app().detect_encoders()).ok();
+    }
+
+    /// The built-in engine skips the ffmpeg capture check at startup; do it now that ffmpeg is needed after all.
+    #[allow(dead_code)]
+    fn prepare_ffmpeg_fallback(&self) {
+        if !self.m.lock().unwrap().has_dd && !self.ffmpeg().is_empty() {
+            let dd = self.capture_supported();
+            self.m.lock().unwrap().has_dd = dd;
+        }
     }
 
     pub fn run_ff(&self, timeout: Duration, args: &[String]) -> (String, bool) {
@@ -1316,6 +1329,7 @@ impl App {
                 Ok(()) => return Ok(()),
                 Err(m) => {
                     self.log_line(&format!("built-in recording could not start, using ffmpeg instead: {}", m));
+                    self.prepare_ffmpeg_fallback();
                     let g = self.m.lock().unwrap();
                     self.ready(&g)?;
                 }
@@ -1390,6 +1404,7 @@ impl App {
                     Ok(()) => return Ok(()),
                     Err(m) => {
                         self.log_line(&format!("built-in engine could not start, using ffmpeg instead: {}", m));
+                        self.prepare_ffmpeg_fallback();
                         let g = self.m.lock().unwrap();
                         self.ready(&g)?;
                     }

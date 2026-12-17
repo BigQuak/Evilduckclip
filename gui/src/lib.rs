@@ -17,7 +17,9 @@ struct Ctx {
     state: Value,
     items: Vec<Value>,
     sel: HashSet<String>,
-    thumbs: HashMap<String, slint::Image>,
+    thumbs: HashMap<String, slint::Image>, // decoded pictures, only for the tiles on or near the screen
+    thumb_jpg: HashMap<String, Vec<u8>>,   // every thumbnail stays as a small JPEG
+    range: (usize, usize),                // clips (first, last) that are on or near the screen
     asked: HashSet<String>,
     toast_id: i64,
     toast_until: Option<std::time::Instant>,
@@ -273,7 +275,17 @@ fn apply_recent(ui: &App, c: &mut Ctx, list: Vec<Value>) {
 }
 fn thumb_key(it: &Value) -> String { format!("{}|{}|{}", s_of(&it["path"]), s_of(&it["when"]), it["sizeMB"]) }
 
-fn refresh_model(ui: &App, c: &Ctx) {
+fn refresh_model(ui: &App, c: &mut Ctx) {
+    // keep decoded pictures only for tiles near the screen: a long gallery would otherwise hold hundreds of megabytes
+    let (lo, hi) = c.range;
+    let keys: Vec<String> = c.items.iter().map(thumb_key).collect();
+    let want: HashSet<&String> = keys.iter().enumerate().filter(|(i, _)| *i >= lo.saturating_sub(12) && *i < hi + 12).map(|(_, k)| k).collect();
+    c.thumbs.retain(|k, _| want.contains(k));
+    for k in want {
+        if !c.thumbs.contains_key(k) {
+            if let Some(img) = c.thumb_jpg.get(k).and_then(|b| decode_thumb(b)) { c.thumbs.insert(k.clone(), img); }
+        }
+    }
     let v: Vec<Clip> = c.items.iter().map(|it| {
         let key = thumb_key(it);
         let th = c.thumbs.get(&key);
@@ -283,7 +295,7 @@ fn refresh_model(ui: &App, c: &Ctx) {
             meta: ss(&format!("{}  -  {} MB", s_of(&it["when"]), it["sizeMB"])),
             folder: ss(&s_of(&it["folder"])), kind: ss(&s_of(&it["kind"])),
             fav: it["fav"].as_bool().unwrap_or(false),
-            thumb: th.cloned().unwrap_or_default(), has_thumb: th.is_some(), sel: c.sel.contains(&p),
+            thumb: th.cloned().unwrap_or_default(), has_thumb: th.is_some() || c.thumb_jpg.contains_key(&key), sel: c.sel.contains(&p),
         }
     }).collect();
     let model = CLIPS.with(|m| m.borrow().clone());
@@ -294,6 +306,25 @@ fn refresh_model(ui: &App, c: &Ctx) {
     ui.set_sel_count(c.sel.len() as i32);
 }
 
+/// Decodes a thumbnail, keeping only the wide middle band that the tiles show (they are about 2.7 times wider than tall).
+fn decode_thumb(b: &[u8]) -> Option<slint::Image> {
+    let mut d = jpeg_decoder::Decoder::new(b);
+    let px = d.decode().ok()?;
+    let i = d.info()?;
+    let (w, h) = (i.width as usize, i.height as usize);
+    let rgb: Vec<u8> = match i.pixel_format {
+        jpeg_decoder::PixelFormat::RGB24 => px,
+        jpeg_decoder::PixelFormat::L8 => px.iter().flat_map(|p| [*p, *p, *p]).collect(),
+        _ => return None,
+    };
+    let nh = (w * 10 / 27).clamp(2, h);
+    let y0 = (h - nh) / 2;
+    let mut buf = SharedPixelBuffer::<slint::Rgb8Pixel>::new(w as u32, nh as u32);
+    buf.make_mut_bytes().copy_from_slice(&rgb[y0 * w * 3..(y0 + nh) * w * 3]);
+    Some(slint::Image::from_rgb8(buf))
+}
+
+#[allow(dead_code)]
 fn decode_jpeg(b: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let mut d = jpeg_decoder::Decoder::new(b);
     let px = d.decode().ok()?;
@@ -365,7 +396,7 @@ pub fn run_ui(args: Vec<String>) {
         });
     }
     let ctx = Rc::new(RefCell::new(Ctx {
-        api: api.clone(), state: Value::Null, items: vec![], sel: HashSet::new(), thumbs: HashMap::new(), asked: HashSet::new(),
+        api: api.clone(), state: Value::Null, items: vec![], sel: HashSet::new(), thumbs: HashMap::new(), thumb_jpg: HashMap::new(), range: (0, 48), asked: HashSet::new(),
         toast_id: -1, toast_until: None, audio: vec![], pending: None, upd: json!({}), tx_thumb, ed: None, tx_frame,
     }));
 
@@ -377,9 +408,8 @@ pub fn run_ui(args: Vec<String>) {
             for (key, path) in rx_thumb {
                 let url = format!("/thumb?path={}&t={}", enc(&path), api.token);
                 if let Some(b) = api.raw("GET", &url, None) {
-                    if let Some(buf) = decode_jpeg(&b) {
-                        let _ = weak.upgrade_in_event_loop(move |ui| { THUMBS.with(|t| { t.borrow_mut().push((key, buf)); }); let _ = ui; });
-                        // wake the poll tick path through a no-op; the tick drains THUMBS
+                    if b.len() > 100 {
+                        let _ = weak.upgrade_in_event_loop(move |ui| { THUMBS.with(|t| { t.borrow_mut().push((key, b)); }); let _ = ui; });
                     }
                 }
             }
@@ -401,7 +431,7 @@ pub fn run_ui(args: Vec<String>) {
                 let aud = if n == 0 { api.json("GET", "/api/devices", None).and_then(|v| v["audio"].as_array().map(|a| a.iter().map(s_of).collect())) } else { None };
                 if tx_s.send((st, rec, upd, aud)).is_err() { break; }
                 n += 1;
-                std::thread::sleep(Duration::from_millis(700));
+                std::thread::sleep(Duration::from_millis(1200));
             }
         });
     }
@@ -410,9 +440,9 @@ pub fn run_ui(args: Vec<String>) {
     {
         let weak = ui.as_weak();
         let ctx = ctx.clone();
-        timer.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
             let Some(ui) = weak.upgrade() else { return };
-            ui.set_maxed(ui.window().is_maximized());
+            { let m = ui.window().is_maximized(); if m != ui.get_maxed() { ui.set_maxed(m); } }
             let mut c = ctx.borrow_mut();
             let mut dirty = false;
             while let Ok((st, rec, upd, aud)) = rx_s.try_recv() {
@@ -442,8 +472,8 @@ pub fn run_ui(args: Vec<String>) {
                 }
             }
             let new: Vec<_> = THUMBS.with(|t| t.borrow_mut().drain(..).collect());
-            for (k, buf) in new { c.thumbs.insert(k, slint::Image::from_rgba8(buf)); dirty = true; }
-            if dirty { refresh_model(&ui, &c); }
+            for (k, b) in new { c.thumb_jpg.insert(k, b); dirty = true; }
+            if dirty { refresh_model(&ui, &mut c); }
         });
     }
 
@@ -464,8 +494,8 @@ pub fn run_ui(args: Vec<String>) {
                 "clear-error" => post(&api, "/api/clear-error", json!({})),
                 "install-ffmpeg" => post(&api, "/api/install-ffmpeg", json!({})),
                 "quit" => { c.pending = Some(("quit".into(), String::new())); ui.set_confirm_text(ss("Quit EvilDuckClip? Recording and Instant Replay will stop.")); ui.set_confirm_ok(ss("Quit")); ui.set_confirm_visible(true); }
-                "sel-toggle" => { let on = !ui.get_sel_mode(); ui.set_sel_mode(on); if !on { c.sel.clear(); } refresh_model(&ui, &c); }
-                "sel-all" => { if c.sel.len() == c.items.len() { c.sel.clear(); } else { let all: Vec<String> = c.items.iter().map(|i| s_of(&i["path"])).collect(); c.sel.extend(all); } refresh_model(&ui, &c); }
+                "sel-toggle" => { let on = !ui.get_sel_mode(); ui.set_sel_mode(on); if !on { c.sel.clear(); } refresh_model(&ui, &mut c); }
+                "sel-all" => { if c.sel.len() == c.items.len() { c.sel.clear(); } else { let all: Vec<String> = c.items.iter().map(|i| s_of(&i["path"])).collect(); c.sel.extend(all); } refresh_model(&ui, &mut c); }
                 "delete-sel" => { c.pending = Some(("delete".into(), String::new())); ui.set_confirm_text(ss(&format!("Delete {} selected item(s)? Favourites are kept.", c.sel.len()))); ui.set_confirm_ok(ss("Delete")); ui.set_confirm_visible(true); }
                 "audio-refresh" => { if let Some(v) = api.json("GET", "/api/devices?refresh=1", None) { c.audio = v["audio"].as_array().map(|a| a.iter().map(s_of).collect()).unwrap_or_default(); } }
                 "alias" => { let exe = s_of(&st["target"]["exe"]); if !exe.is_empty() { post(&api, "/api/alias", json!({"exe": exe, "name": arg.trim()})); } }
@@ -559,6 +589,8 @@ pub fn run_ui(args: Vec<String>) {
     }
     {
         let ctx2 = ctx.clone(); let weak = ui.as_weak();
+        { let ctx2 = ctx.clone(); let weak = ui.as_weak();
+          ui.on_gal_range(move |a, b| { let Some(ui) = weak.upgrade() else { return }; let mut c = ctx2.borrow_mut(); let r = (a.max(0) as usize, b.max(0) as usize); if c.range != r { c.range = r; refresh_model(&ui, &mut c); } }); }
         ui.on_clip_open(move |i| {
             let Some(ui) = weak.upgrade() else { return };
             let mut c = ctx2.borrow_mut();
@@ -595,7 +627,7 @@ pub fn run_ui(args: Vec<String>) {
             let Some(ui) = weak.upgrade() else { return };
             let mut c = ctx5.borrow_mut();
             if let Some(it) = c.items.get(i as usize) { let p = s_of(&it["path"]); if !c.sel.remove(&p) { c.sel.insert(p); } }
-            refresh_model(&ui, &c);
+            refresh_model(&ui, &mut c);
         });
         let ctx6 = ctx.clone(); let weak = ui.as_weak();
         ui.on_confirm_yes(move || {
@@ -606,7 +638,7 @@ pub fn run_ui(args: Vec<String>) {
                 Some((k, _)) if k == "quit" => { post(&api, "/api/quit", json!({})); }
                 Some((k, _)) if k == "delete" => {
                     let paths: Vec<String> = c.sel.iter().cloned().collect();
-                    c.sel.clear(); ui.set_sel_mode(false); refresh_model(&ui, &c);
+                    c.sel.clear(); ui.set_sel_mode(false); refresh_model(&ui, &mut c);
                     post(&api, "/api/delete", json!({"paths": paths}));
                 }
                 _ => {}
@@ -730,7 +762,7 @@ pub fn run_ui(args: Vec<String>) {
 
 thread_local! { static DONE: RefCell<Vec<Option<Value>>> = RefCell::new(Vec::new()); }
 thread_local! { static INFO: RefCell<Vec<(String, Option<Value>)>> = RefCell::new(Vec::new()); }
-thread_local! { static THUMBS: RefCell<Vec<(String, SharedPixelBuffer<Rgba8Pixel>)>> = RefCell::new(Vec::new()); }
+thread_local! { static THUMBS: RefCell<Vec<(String, Vec<u8>)>> = RefCell::new(Vec::new()); }
 
 fn save_setting(api: &Api, st: &Value, key: &str, val: Value) {
     let mut s = st["settings"].clone();
