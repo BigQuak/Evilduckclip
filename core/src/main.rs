@@ -28,6 +28,13 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 fn main() {
+    // glibc keeps a separate memory pool per thread and hands memory back late; with capture, encoder and audio threads that
+    // adds up to hundreds of MB. Two pools and eager trimming keep the background program small.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+        libc::mallopt(libc::M_TRIM_THRESHOLD, 128 * 1024);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     if std::env::var("EDC_DELAY").is_ok() {
         // started by the updater: let the old copy finish exiting first

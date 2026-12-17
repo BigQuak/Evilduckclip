@@ -121,7 +121,7 @@ impl Engine {
         };
         let info = info;
         let ring = Arc::new(Mutex::new({
-            let mut r = Ring::new(if s.record.is_some() { 3.0 } else { s.seconds });
+            let mut r = if s.record.is_some() { Ring::new(3.0) } else { Ring::on_disk(s.seconds, &s.data_dir.join("replaybuf")) };
             if let Some(rec) = s.record.clone() {
                 r.sink = Some(Box::new(move |p| {
                     if let Some(x) = rec.lock().unwrap().as_mut() {
