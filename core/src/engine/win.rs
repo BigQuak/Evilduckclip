@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 
+#[derive(Clone)]
 pub struct Settings {
     pub monitor: usize,
     pub fps: u32,
@@ -76,7 +77,12 @@ impl Engine {
         std::thread::Builder::new()
             .name("native-capture".into())
             .spawn(move || {
-                let r = unsafe { run(s, rect, w, h, stop, ring, info, frames, t0, &tx) };
+                let mut r = unsafe { run(s.clone(), rect, w, h, stop.clone(), ring.clone(), info.clone(), frames.clone(), t0, &tx, false) };
+                if matches!(&r, Err(m) if m.contains("produced no video")) && !stop.load(Ordering::SeqCst) {
+                    // the graphics driver's encoder took frames but never answered: use Microsoft's software encoder instead
+                    ring.lock().unwrap().clear();
+                    r = unsafe { run(s, rect, w, h, stop, ring, info.clone(), frames, t0, &tx, true) };
+                }
                 if let Err(m) = r {
                     *err.lock().unwrap() = m.clone();
                     let _ = tx.send(Err(m));
@@ -202,7 +208,7 @@ struct Enc {
     hevc: bool,
 }
 
-unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool) -> Result<Enc, String> {
+unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool, sw_only: bool) -> Result<Enc, String> {
     let mut last = String::from("no H.264 encoder found");
     let input = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_NV12 };
     let output = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 } };
@@ -210,6 +216,7 @@ unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool) -> Re
         (true, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER),
         (false, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER),
     ] {
+        if hardware && sw_only { continue; }
         let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut n = 0u32;
         if MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, Some(&input), Some(&output), &mut arr, &mut n).is_err() || arr.is_null() {
@@ -227,6 +234,22 @@ unsafe fn open_encoder(w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool) -> Re
     Err(last)
 }
 
+/// Tells the encoder what a live capture needs. Without this, drivers pick their own defaults (B-frames, long look-ahead,
+/// quality-driven bitrate, rare keyframes), which gives late or no output and uneven frame times. Every setting is optional:
+/// an encoder that does not know one simply ignores it.
+unsafe fn configure(t: &IMFTransform, fps: u32, bitrate: u32) {
+    use windows::core::VARIANT;
+    let Ok(api) = t.cast::<ICodecAPI>() else { return };
+    let set = |g: &GUID, v: VARIANT| { let _ = api.SetValue(g, &v); };
+    set(&CODECAPI_AVEncCommonRateControlMode, VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32));
+    set(&CODECAPI_AVEncCommonMeanBitRate, VARIANT::from(bitrate));
+    set(&CODECAPI_AVEncMPVGOPSize, VARIANT::from(fps.max(1)));
+    set(&CODECAPI_AVEncMPVDefaultBPictureCount, VARIANT::from(0u32));
+    set(&CODECAPI_AVEncCommonLowLatency, VARIANT::from(true));
+    set(&CODECAPI_AVEncCommonRealTime, VARIANT::from(true));
+    set(&CODECAPI_AVLowLatencyMode, VARIANT::from(true));
+}
+
 unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bitrate: u32, hevc: bool) -> Result<Enc, String> {
     let t: IMFTransform = a.ActivateObject().map_err(hr)?;
     let attrs = t.GetAttributes().map_err(hr)?;
@@ -234,6 +257,7 @@ unsafe fn try_open(a: &IMFActivate, hardware: bool, w: u32, h: u32, fps: u32, bi
     if asynch {
         attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).map_err(hr)?;
     }
+    configure(&t, fps, bitrate);
     let out_t = media_type(if hevc { MFVideoFormat_HEVC } else { MFVideoFormat_H264 }, w, h, fps, Some(bitrate), hevc)?;
     t.SetOutputType(0, &out_t, 0).map_err(hr)?;
     let in_t = media_type(MFVideoFormat_NV12, w, h, fps, None, false)?;
@@ -321,6 +345,11 @@ unsafe fn pump_events(e: &mut Enc, ring: &Mutex<Ring>) -> Result<(), String> {
     }
 }
 
+struct TimerGuard;
+impl Drop for TimerGuard {
+    fn drop(&mut self) { unsafe { let _ = windows::Win32::Media::timeEndPeriod(1); } }
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn run(
     s: Settings,
@@ -333,10 +362,14 @@ unsafe fn run(
     frames: Arc<AtomicI64>,
     t0: Instant,
     ready: &std::sync::mpsc::Sender<Result<(), String>>,
+    sw_only: bool,
 ) -> Result<(), String> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    // Windows sleeps in 15.6 ms steps unless asked otherwise, which turns 60 fps into an uneven 32/64 fps mix
+    let _ = windows::Win32::Media::timeBeginPeriod(1);
+    let _g = TimerGuard;
     MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(hr)?;
-    let mut enc = open_encoder(w, h, s.fps, s.bitrate_bps, s.hevc).map_err(|e| if s.hevc { format!("no H.265 encoder is available on this PC ({e}); pick H.264 in the settings") } else { e })?;
+    let mut enc = open_encoder(w, h, s.fps, s.bitrate_bps, s.hevc, sw_only).map_err(|e| if s.hevc { format!("no H.265 encoder is available on this PC ({e}); pick H.264 in the settings") } else { e })?;
     *info.lock().unwrap() = format!("{} H.264 encoder", if enc.hardware { "hardware" } else { "software" });
 
     // GDI capture surface
@@ -372,9 +405,15 @@ unsafe fn run(
     while !stop.load(Ordering::SeqCst) {
         // never burst: if a frame took too long the next one is simply due now, and the schedule restarts from there
         let now = Instant::now();
-        if next > now { std::thread::sleep(next - now); next += step; } else { next = now + step; }
+        let due;
+        if next > now { std::thread::sleep(next - now); due = next; next += step; } else { due = now; next = now + step; }
         n += 1;
-        let pts = t0.elapsed().as_micros() as i64 * 10;
+        // frame times follow the schedule, not how long this particular grab happened to take, so playback stays even
+        let pts = due.saturating_duration_since(t0).as_micros() as i64 * 10;
+        if n >= 240 && ring.lock().unwrap().bytes() == 0 {
+            result = Err(format!("the {} encoder produced no video after 4 seconds", if enc.hardware { "hardware" } else { "software" }));
+            break;
+        }
         if enc.asynch {
             if let Err(e) = pump_events(&mut enc, &ring) {
                 result = Err(e);
@@ -495,7 +534,7 @@ pub fn encode_frames(w: u32, h: u32, fps: u32, bitrate_bps: u32, hevc: bool, mut
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_FULL).map_err(hr)?;
         let r = (|| -> Result<Vec<Packet>, String> {
-            let mut enc = open_encoder(w, h, fps, bitrate_bps, hevc)?;
+            let mut enc = open_encoder(w, h, fps, bitrate_bps, hevc, false)?;
             let ring = Mutex::new(Ring::new(1e9));
             let step = 10_000_000i64 / fps.max(1) as i64;
             while let Some((nv12, pts_us)) = next() {
