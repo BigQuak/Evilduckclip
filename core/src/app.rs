@@ -631,8 +631,27 @@ impl App {
             Ok(e) => {
                 let info = e.info.lock().unwrap().clone();
                 self.log_line(&format!("native engine started: {}x{} {}", e.w, e.h, info));
-                self.m.lock().unwrap().native = Some(Arc::new(e));
+                let e = Arc::new(e);
+                self.m.lock().unwrap().native = Some(e.clone());
                 self.notify("rec", "Instant Replay is on");
+                // if the engine dies later (driver error, display change), say so instead of sitting there looking "on"
+                if let Some(app) = APP.get() {
+                    std::thread::spawn(move || loop {
+                        std::thread::sleep(Duration::from_secs(2));
+                        if e.running() { continue; }
+                        let same = app.m.lock().unwrap().native.as_ref().map(|n| Arc::ptr_eq(n, &e)).unwrap_or(false);
+                        if same {
+                            let m = e.error.lock().unwrap().clone();
+                            if !m.is_empty() {
+                                app.log_line(&format!("built-in engine stopped: {}", m));
+                                app.m.lock().unwrap().native = None;
+                                app.set_err(&format!("The built-in engine stopped: {}", m));
+                                app.notify("err", "Instant Replay stopped - see the message");
+                            }
+                        }
+                        break;
+                    });
+                }
                 Ok(())
             }
             Err(m) => {

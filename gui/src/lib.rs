@@ -115,7 +115,7 @@ fn apply_state(ui: &App, c: &mut Ctx, s: Value) {
         "libx264" => "CPU x264", "libx265" => "CPU x265", "libsvtav1" => "CPU SVT-AV1", o => o,
     }.to_string();
     let pretty = if detecting { "Detecting encoders...".to_string() } else if !pretty.is_empty() { pretty }
-        else if s["ffmpeg"].as_bool().unwrap_or(true) { "No working encoder for these settings".to_string() } else { "ffmpeg not found".to_string() };
+        else if st["nativeEngine"].as_bool().unwrap_or(false) { "Built-in engine".to_string() } else if s["ffmpeg"].as_bool().unwrap_or(true) { "No working encoder for these settings".to_string() } else { "ffmpeg not found".to_string() };
     ui.set_enc_pretty(ss(&pretty));
     ui.set_detecting(detecting);
     let native_on = st["nativeEngine"].as_bool().unwrap_or(false);
