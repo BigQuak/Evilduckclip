@@ -1,0 +1,114 @@
+[23:45:30] OS: Microsoft Windows NT 10.0.26100.0  screen: {X=0,Y=0,Width=1024,Height=768}  monitors: 1
+[23:45:30] exe: D:\a\Evilduckclip\Evilduckclip/testrun/EvilDuckClip-test.exe size=9583616
+[23:45:30] version flag: 
+[23:45:34] PASS app starts and API answers version=5.2.3
+[23:45:34] ffmpeg found=False path= err=''
+[23:45:40] screenshot 01_after_start (1024x768)
+[23:45:40] PROCESSES:
+EvilDuckClip-test.exe pid=8508 ws=13.6MB priv=2.8MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" 
+EvilDuckClip-test.exe pid=5988 ws=27.5MB priv=8.2MB hwnd=262444 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+[23:45:40] WINDOWS:
+EvilDuckClip-test title='EvilDuckClip' visible=True rect=78,78 1280x840
+[23:45:40] calling the app's own ffmpeg installer
+[23:45:59] PASS app installs ffmpeg itself path=C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe err='ffmpeg is not installed'
+[23:46:00] encoder='libx264' available=libsvtav1,libx264,libx265 noDdagrab=False hw={"available":["libsvtav1","libx264","libx265"],"blackout":false,"captureMode":"","cmdHint":"","detecting":false,"encKinds":[{"kind":"cpu","label":"CPU software (AMD EPYC 7763 64-Core Processor)"}],"encoder":"libx264","error":"ffmpeg is not installed","ffmpeg":true,"ffmpegPath":"C:\\Users\\runneradmin\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe","hardware":"GPU: Microsoft Hyper-V Video   |   CPU: AMD EPYC 7763 64-Core Processor","hotkeyBad":[],"hotkeyLabels":{"overlay":"Alt+Z","record":"Alt+F9","replay":"Alt+Shift+F10","save":"Alt+F10","shot":"Alt+F1"},"installing":false,"lastKey":"","lastKeyAgo":-1,"monitorNames":["Display 1 - 1024x768 (main)"],"monitors":1,"noDdagrab":false,"perfNote":"","record":{"elapsed":0,"running":false},"replay":{"running":false,"seconds":60},"replayWarm":0,"settings":{"aliases":{},"appFolders":true,"audioDevice":"","bitrate":33,"blacklist":[],"capture":"screen","codec":"h264","cursor":true,"encoder":"auto","fps":60,"hotkeyCustom":["","","","",""],"hotkeys":"auto","lightCapture":false,"monitor":0,"nativeEngine":false,"noIndicator":false,"outputDir":"C:\\Users\\runneradmin\\Videos\\EvilDuckClip","quality":"very_high","replayAuto":true,"replaySeconds":60,"resolution":"native","runAtStartup":false,"sounds":true},"shortcuts":"","target":{"exe":"","name":"Desktop"},"toast":{"id":1,"kind":"ok","text":"ffmpeg installed"},"version":"5.2.3","wayland":false,"window":{"maximized":false},"windows":true}
+[23:46:00] PASS encoder detected 
+[23:46:00] screenshot 02_ui_ready (1024x768)
+[23:46:02] after MIN:
+EvilDuckClip-test title='EvilDuckClipToast' visible=True rect=773,24 227x66
+[23:46:02] PASS minimise keeps app alive 
+[23:46:02] PASS api still answers after minimise 
+[23:46:02] screenshot 03_after_minimise (1024x768)
+[23:46:04] after SHOW:
+EvilDuckClip-test title='EvilDuckClip' visible=True rect=104,104 1280x840
+[23:46:04] screenshot 04_after_show (1024x768)
+[23:46:04] edge pixels left of window at y=524 (x from window left minus 6): 98=(157,157,157) 99=(204,204,204) 100=(53,53,53) 101=(12,12,12) 102=(12,12,12) 103=(165,165,165) 104=(85,45,45) 105=(12,7,7) 106=(12,7,7) 107=(12,7,7) 108=(12,7,7) 109=(12,7,7) 110=(12,7,7)
+[23:46:04] WINDOW GEOMETRY: window=(104,104,1384,944) client=1280x840 clientOrigin=(104,104) regionType=0 regionBox=(0,0,0,0)
+[23:46:06] after MAX: maximized=
+[23:46:06] screenshot 05_maximised (1024x768)
+[23:46:08] after restore: maximized=
+[23:46:08] screenshot 06_restored (1024x768)
+[23:46:11] screenshot 07a_tray_overflow (1024x768)
+[23:46:11] tray/taskbar buttons named EvilDuck*: EvilDuckClip [SystemTray.NormalButton]; EvilDuckClip - 1 running window [Taskbar.TaskListButtonAutomationPeer]
+[23:46:11] PASS tray icon is present (heuristic)
+[23:46:13] screenshot 07_toast (1024x768)
+[23:46:32] PASS replay running err=''
+[23:46:32] PROCESSES during replay:
+EvilDuckClip-test.exe pid=8508 ws=18.9MB priv=3.8MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" 
+EvilDuckClip-test.exe pid=1592 ws=27.8MB priv=8.4MB hwnd=262470 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+ffmpeg.exe pid=8872 ws=53.0MB priv=67.8MB hwnd=0 :: "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe" -hide_banner -loglevel error -stats -stats_period 5 -y -f gdigrab -framerate 30 -draw_mouse 1 -rtbufsize 64M -offset_x 0 -offset_y 0 -video_size 1024x768 -i desktop -filter_complex [0:v]format=yuv420p[v] -map [v] -fps_mode:v cfr -c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 14475k -maxrate 21712k -bufsize 28949k -g 120 -force_key_frames expr:gte(t,n_forced*2) -f segment -segment_time 2 -segment_wrap 33 -segment_format mpegts seg%04d.ts
+[23:46:42] CPU over 10 s while replaying (percent of one core): EvilDuckClip-test:0.2% EvilDuckClip-test:0.0% ffmpeg:25.2%  cores=4
+[23:46:48] PASS replay saved a clip {"fav":false,"folder":"Desktop","kind":"replay","name":"Replay_2026-12-18_23-46-42.mp4","path":"Desktop/Replay_2026-12-18_23-46-42.mp4","sizeMB":2.0,"when":"18 Dec 23:46"}
+[23:46:48] clip C:\Users\runneradmin\Videos\EvilDuckClip\Desktop\Replay_2026-12-18_23-46-42.mp4 2005 KB
+[23:46:49] video packets/avg_frame_rate: 30/1,720
+
+[23:46:49] h264,1024,768
+24.000000
+
+[23:46:53] PASS screenshot taken Screenshot_2026-12-18_23-46-49.png
+[23:47:01] PASS recording runs err=''
+[23:47:08] PASS recording stops err=''
+[23:47:08] PASS recording listed 
+[23:47:23] PASS resolution selector scales the clip to 720p got '960,720' mode=slow (GDI)
+[23:47:23] PASS trim works {"ok":true,"path":"Desktop\\Replay_2026-12-18_23-46-42_trim.mp4"}
+[23:47:23] PASS app has Alt+F10 registered (others cannot take it) RegisterHotKey from outside returned False, GetLastError=1409 (1409 means already registered)
+[23:47:24] synthetic-key sanity check (own Alt+F7 hotkey, registered=True): WM_HOTKEY received=True
+[23:47:24] state before hotkeys: replay={"running":true,"seconds":60} record={"elapsed":0,"running":false}
+[23:47:32] PASS hotkey Alt+F1 takes a screenshot clips 5 -> 6
+[23:47:38] PASS hotkey Alt+F9 starts recording record={"elapsed":6,"running":true}
+[23:47:43] PASS hotkey Alt+F9 stops recording 
+[23:47:58] hotkey Alt+F10: clips before=7 after=8 lastKey=
+[23:47:58] PASS global hotkey saves replay (synthetic keys; may not reach RegisterHotKey)
+[23:47:58] final error='' hotkeyBad= labels={"overlay":"Alt+Z","record":"Alt+F9","replay":"Alt+Shift+F10","save":"Alt+F10","shot":"Alt+F1"} shortcuts=""
+[23:47:58] screenshot 08_end_of_capture (1024x768)
+[23:47:59] MEMORY at end:
+EvilDuckClip-test.exe pid=8508 ws=22.7MB priv=6.0MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" 
+EvilDuckClip-test.exe pid=1592 ws=29.6MB priv=10.7MB hwnd=262470 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+ffmpeg.exe pid=8872 ws=53.8MB priv=68.2MB hwnd=0 :: "C:\Users\runneradmin\AppData\Local\Microsoft\WinGet\Links\ffmpeg.exe" -hide_banner -loglevel error -stats -stats_period 5 -y -f gdigrab -framerate 30 -draw_mouse 1 -rtbufsize 64M -offset_x 0 -offset_y 0 -video_size 1024x768 -i desktop -filter_complex [0:v]format=yuv420p[v] -map [v] -fps_mode:v cfr -c:v libx264 -preset superfast -tune zerolatency -threads 4 -b:v 14475k -maxrate 21712k -bufsize 28949k -g 120 -force_key_frames expr:gte(t,n_forced*2) -f segment -segment_time 2 -segment_wrap 33 -segment_format mpegts seg%04d.ts
+[23:48:19] native engine state: replay={"running":true,"seconds":30} warm=13 err='Instant Replay is off'
+[23:48:19] PASS built-in engine: replay running err='Instant Replay is off'
+[23:48:19] ffmpeg processes while the built-in engine runs: 0
+[23:48:19] PASS built-in engine: no ffmpeg process 
+[23:48:27] built-in engine CPU over 8 s: 41.4% of one core
+[23:48:31] PASS built-in engine: clip saved mp4 files 6 -> 7
+[23:48:31] native clip C:\Users\runneradmin\Videos\EvilDuckClip\Desktop\Replay_2026-12-18_23-48-27.mp4 1818 KB
+[23:48:31] PASS built-in engine: clip decodes cleanly 
+[23:48:32] audio streams in the native clip: 
+[23:48:32] PASS built-in engine: every frame decodes frames=697
+[23:48:32] h264,1024,768,697
+22.903226
+
+[23:48:38] PASS built-in engine: screenshot without ffmpeg png files 2 -> 3 {"available":["libsvtav1","libx264","libx265"],"blackout":false,"captureMode":"slow (GDI)","cmdHint":"","detecting":false,"encKinds":[{"kind":"cpu","label":"CPU software (AMD EPYC 7763 64-Core Processor)"}],"encoder":"","error":"Instant Replay is off","ffmpeg":true,"ffmpegPath":"C:\\Users\\runneradmin\\AppData\\Local\\Microsoft\\WinGet\\Links\\ffmpeg.exe","hardware":"GPU: Microsoft Hyper-V Video   |   CPU: AMD EPYC 7763 64-Core Processor","hotkeyBad":[],"hotkeyLabels":{"overlay":"Alt+Z","record":"Alt+F9","replay":"Alt+Shift+F10","save":"Alt+F10","shot":"Alt+F1"},"installing":false,"lastKey":"save replay","lastKeyAgo":46,"monitorNames":["Display 1 - 1024x768 (main)"],"monitors":1,"noDdagrab":false,"perfNote":"","record":{"elapsed":0,"running":false},"replay":{"running":false,"seconds":30},"replayWarm":0,"settings":{"aliases":{},"appFolders":true,"audioDevice":"Desktop sound (what you hear)","bitrate":33,"blacklist":[],"capture":"screen","codec":"h264","cursor":true,"encoder":"auto","fps":60,"hotkeyCustom":["Ctrl+Shift+F8","","","",""],"hotkeys":"auto","lightCapture":false,"monitor":0,"nativeEngine":true,"noIndicator":false,"outputDir":"C:\\Users\\runneradmin\\Videos\\EvilDuckClip","quality":"very_high","replayAuto":true,"replaySeconds":30,"resolution":"native","runAtStartup":false,"sounds":true},"shortcuts":"","target":{"exe":"explorer.exe","name":"Desktop"},"toast":{"id":19,"kind":"ok","text":"Saved a screenshot to \"Desktop\""},"version":"5.2.3","wayland":false,"window":{"maximized":false},"windows":true}
+[23:48:39] PASS built-in engine: frame grab returns a JPEG bytes=64663
+[23:48:39] native trim precise=True -> {"ok":true,"path":"Desktop\\Replay_2026-12-18_23-48-27_trim.mp4"}
+[23:48:39] PASS built-in engine: trim precise=True dur=3.000000 {"ok":true,"path":"Desktop\\Replay_2026-12-18_23-48-27_trim.mp4"}
+[23:48:40] native trim precise=False -> {"ok":true,"path":"Desktop\\Replay_2026-12-18_23-48-27_trim.mp4"}
+[23:48:40] PASS built-in engine: trim precise=False dur=5.000000 {"ok":true,"path":"Desktop\\Replay_2026-12-18_23-48-27_trim.mp4"}
+[23:48:40] kept ffmpeg-made clips: Replay_2026-12-18_23-46-42.mp4, Video_2026-12-18_23-46-53.mp4, Video_2026-12-18_23-47-08.mp4
+[23:48:40] PASS built-in decoder reads ffmpeg-made clips bytes=62862
+[23:48:48] native record state: {"elapsed":8,"running":true} err=''
+[23:48:48] PASS built-in engine: recording runs ffmpeg procs: 0
+[23:48:51] PASS built-in engine: recording saved video files 3 -> 4
+[23:48:51] PASS built-in engine: recording decodes cleanly 
+[23:48:51] native recording: h264,1024,768
+8.870968
+
+[23:48:51] [2026-12-18 23:46:57] built-in decoder failed on Video_2026-12-18_23-46-53.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:00] built-in decoder failed on Video_2026-12-18_23-46-53.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:11] built-in decoder failed on Video_2026-12-18_23-47-08.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:14] built-in decoder failed on Video_2026-12-18_23-47-08.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:18] built-in decoder failed on Video_2026-12-18_23-47-08.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:36] built-in decoder failed on Video_2026-12-18_23-47-32.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:40] built-in decoder failed on Video_2026-12-18_23-47-32.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:47:50] built-in decoder failed on Replay_2026-12-18_23-47-49.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[23:48:51] [2026-12-18 23:48:05] native engine started: 1024x768 software H.264 encoder (GDI capture; GPU capture unavailable: D3D11 device: The specified device interface or feature level is not supported on this system. (0x887A0004))
+[23:48:51] PASS built-in engine: app survives stopping it 
+[23:48:57] PASS update check finds a release {"current":1,"latest":82,"msg":"","state":"available"}
+[23:49:09] after update: {"current":82,"latest":83,"msg":"","state":"available"}
+[23:49:09] PASS update replaced exe and restarted hash 90CA65A5 -> 89D55347, api back=True, old exists=False
+[23:49:14] screenshot 09_after_update (1024x768)
+[23:49:14] after update procs:
+EvilDuckClip-test.exe pid=672 ws=14.7MB priv=3.2MB hwnd=0 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe"
+EvilDuckClip-test.exe pid=7268 ws=29.8MB priv=10.6MB hwnd=983498 :: "D:\a\Evilduckclip\Evilduckclip\testrun\EvilDuckClip-test.exe" --ui http://127.0.0.1:47831/ 1280 840
+[23:49:17] leftover processes after quit: 0
+[23:49:17] TOTAL FAILURES: 0

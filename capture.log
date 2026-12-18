@@ -1,0 +1,9 @@
+[2026-12-18 23:46:16] replay capture failed, switching to the compatibility path: Device creation failed: -1313558101. |  | Failed to set value 'd3d11va' for option 'init_hw_device': Unknown error occurred |  | Error parsing global options: Unknown error occurred
+[2026-12-18 23:46:57] built-in decoder failed on Video_2026-12-18_23-46-53.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:00] built-in decoder failed on Video_2026-12-18_23-46-53.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:11] built-in decoder failed on Video_2026-12-18_23-47-08.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:14] built-in decoder failed on Video_2026-12-18_23-47-08.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:18] built-in decoder failed on Video_2026-12-18_23-47-08.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:36] built-in decoder failed on Video_2026-12-18_23-47-32.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:40] built-in decoder failed on Video_2026-12-18_23-47-32.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
+[2026-12-18 23:47:50] built-in decoder failed on Replay_2026-12-18_23-47-49.mp4: The byte stream type of the given URL is unsupported. (0xC00D36C4)
